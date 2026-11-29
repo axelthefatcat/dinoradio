@@ -23,6 +23,12 @@ log = logging.getLogger("voices")
 
 SD_CACHE = os.path.join(config.DATA_DIR, "voice-cache")
 
+
+def nice_name(voice):
+    """en_GB-cori-high -> Cori"""
+    parts = voice.split("-")
+    return parts[1].replace("_", " ").title() if len(parts) >= 2 else voice
+
 # kinds of clip
 KEEP = "keep"          # kept for good: song intros, back-announces, idents, back-on-air
 SHORT = "short"        # weather and "dinoradio say": deleted after a couple of days
@@ -30,21 +36,24 @@ STANDBY = "standby"    # the "please hold" messages: kept, and included in backu
 
 
 class VoiceCache:
-    def __init__(self, settings, model: str, stop: threading.Event):
+    """Clips for one or more voices (one per presenter). Each voice has its own Piper process, so
+    switching between them doesn't mean loading a voice again."""
+
+    def __init__(self, settings, models: dict, stop: threading.Event):
         self.s = settings
-        self.model = model
-        self.voice = os.path.basename(model)[:-len(".onnx")]
+        self.models = dict(models)             # voice name -> .onnx file
+        self.first = next(iter(self.models), "")
         self.stop = stop
-        self.piper = Piper()
+        self.pipers = {v: Piper() for v in self.models}
         self.cv = threading.Condition()
-        self.wanted = {}             # text -> [priority, kind]
+        self.wanted = {}             # (voice, text) -> [priority, kind]
         self.filler = None           # a function giving more lines to make in idle time
         self.doing = None
         self.made = 0
         self.failed = 0
         self.last_seconds = None
         self.message = "Starting"
-        self.bad = {}                # text -> time it failed (not tried again for a while)
+        self.bad = {}                # (voice, text) -> time it failed (not tried again for a while)
         os.makedirs(VOICE_DIR, exist_ok=True)
 
     # ------------------------------------------------------------------ where clips live
@@ -55,11 +64,11 @@ class VoiceCache:
             return os.path.join(b, "voice-cache")
         return None
 
-    def _key(self, text):
-        return hashlib.sha1((self.voice + "|" + text).encode("utf-8")).hexdigest()[:20]
+    def _key(self, text, voice):
+        return hashlib.sha1((voice + "|" + text).encode("utf-8")).hexdigest()[:20]
 
-    def _places(self, text, kind):
-        k = self._key(text)
+    def _places(self, text, kind, voice):
+        k = self._key(text, voice)
         if kind == SHORT:
             return [os.path.join(VOICE_DIR, k + ".mp3")]
         if kind == STANDBY:
@@ -68,36 +77,37 @@ class VoiceCache:
         sub = k[:2]                 # 256 sub-folders, so no folder gets huge
         return [os.path.join(d, sub, k + ".mp3") for d in (usb, SD_CACHE) if d]
 
-    def ready(self, text, kind=KEEP):
+    def ready(self, text, kind=KEEP, voice=None):
         """The clip's file if it has been made, else None."""
         if not text:
             return None
-        for p in self._places(text, kind):
+        for p in self._places(text, kind, voice or self.first):
             if os.path.exists(p):
                 return p
         return None
 
     # ------------------------------------------------------------------ asking for clips
 
-    def want(self, text, priority, kind=KEEP):
+    def want(self, text, priority, kind=KEEP, voice=None):
         """Ask for a line to be voiced. Lower priority numbers are made first."""
-        if not text or self.ready(text, kind):
+        voice = voice or self.first
+        if not text or voice not in self.models or self.ready(text, kind, voice):
             return
         with self.cv:
-            cur = self.wanted.get(text)
+            cur = self.wanted.get((voice, text))
             if cur is None or priority < cur[0]:
-                self.wanted[text] = [priority, kind]
+                self.wanted[(voice, text)] = [priority, kind]
                 self.cv.notify()
 
     def waiting(self):
         with self.cv:
             return len(self.wanted)
 
-    def wait_for(self, text, kind, timeout):
+    def wait_for(self, text, kind, timeout, voice=None):
         """For the few lines worth waiting for (the standby messages, at start-up)."""
         end = time.time() + timeout
         while time.time() < end and not self.stop.is_set():
-            p = self.ready(text, kind)
+            p = self.ready(text, kind, voice)
             if p:
                 return p
             self.stop.wait(5)
@@ -106,7 +116,7 @@ class VoiceCache:
     # ------------------------------------------------------------------ the worker
 
     def run(self):
-        if not os.path.exists(PIPER) or not os.path.exists(self.model):
+        if not os.path.exists(PIPER) or not self.models:
             self.message = "voice not installed"
             return
         while not self.stop.is_set():
@@ -115,36 +125,39 @@ class VoiceCache:
                 self.message = self._idle_message()
                 self.stop.wait(20)
                 continue
-            text, kind = job
-            self._make(text, kind)
+            voice, text, kind = job
+            self._make(voice, text, kind)
 
     def _next_job(self):
         with self.cv:
-            for text in [t for t in self.wanted if self.ready(t, self.wanted[t][1])]:
-                del self.wanted[text]
+            for vt in [k for k in self.wanted if self.ready(k[1], self.wanted[k][1], k[0])]:
+                del self.wanted[vt]
             if self.wanted:
-                text = min(self.wanted, key=lambda t: self.wanted[t][0])
-                kind = self.wanted.pop(text)[1]
-                return text, kind
+                vt = min(self.wanted, key=lambda k: self.wanted[k][0])
+                kind = self.wanted.pop(vt)[1]
+                return vt[0], vt[1], kind
         if self.filler is not None and self.s.prerender:
             try:
-                for text in self.filler():
-                    if not self.ready(text) and time.time() - self.bad.get(text, 0) > 86400:
-                        return text, KEEP
+                for voice, text in self.filler():
+                    if voice in self.models and not self.ready(text, KEEP, voice) \
+                            and time.time() - self.bad.get((voice, text), 0) > 86400:
+                        return voice, text, KEEP
             except Exception:
                 log.exception("choosing lines to voice ahead failed")
         return None
 
-    def _make(self, text, kind):
-        out = self._places(text, kind)[0]
+    def _make(self, voice, text, kind):
+        out = self._places(text, kind, voice)[0]
         os.makedirs(os.path.dirname(out), exist_ok=True)
         wav = out[:-4] + ".wav"
         self.doing = text
-        self.message = f"voicing: \"{text[:60]}{'...' if len(text) > 60 else ''}\""
+        who = f" ({nice_name(voice)})" if len(self.models) > 1 else ""
+        self.message = f"voicing{who}: \"{text[:60]}{'...' if len(text) > 60 else ''}\""
         started = time.time()
         # a slow voice can take about a minute per second of speech: allow plenty
         timeout = 300 + 6 * len(text)
-        ok = self.piper.say(self.model, text, wav, timeout=timeout)
+        piper = self.pipers[voice]
+        ok = piper.say(self.models[voice], text, wav, timeout=timeout)
         if ok:
             r = subprocess.run(["nice", "-n", "10", "ffmpeg", "-nostdin", "-v", "error", "-y", "-i", wav,
                                 "-ac", "1", "-b:a", "64k", "-f", "mp3", out + ".part"], capture_output=True)
@@ -162,15 +175,15 @@ class VoiceCache:
             self.last_seconds = time.time() - started
         else:
             self.failed += 1
-            self.bad[text] = time.time()
-            log.warning("couldn't voice a line (%s): %s", self.piper.last_error or "ffmpeg failed", text[:80])
+            self.bad[(voice, text)] = time.time()
+            log.warning("couldn't voice a line in %s (%s): %s", voice, piper.last_error or "ffmpeg failed", text[:80])
             self.stop.wait(10)
 
     def _idle_message(self):
         return "all caught up"
 
     def status(self) -> str:
-        parts = [self.voice]
+        parts = [" + ".join(self.models)]
         if self.doing:
             parts.append(self.message)
         with self.cv:

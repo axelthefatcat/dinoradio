@@ -163,25 +163,68 @@ def _pick(options, key: str):
     return options[h % len(options)]
 
 
+class Presenter:
+    def __init__(self, name, voice, model):
+        self.name, self.voice, self.model = name, voice, model
+
+
+def _name_from_voice(voice):
+    """en_GB-cori-high -> "Cori"; voices without a person's name give no name."""
+    parts = voice.split("-")
+    return parts[1].title() if len(parts) >= 2 and parts[1].isalpha() else ""
+
+
 class DJ:
     def __init__(self, settings, rng=random):
         self.s = settings
         self.rng = rng
         self.songs_since_talk = 99         # talk early on
         self.talked_in_a_row = 0
-        self.model = os.path.join(APP_DIR, "voices", f"{settings.voice}.onnx")
-        self.fallback = os.path.join(APP_DIR, "voices", f"{FALLBACK_VOICE}.onnx")
-        if not os.path.exists(self.model) and os.path.exists(self.fallback):
-            self.model = self.fallback
+        self.presenters = []
+        for n, (voice, name) in enumerate(((settings.voice, settings.presenter_name),
+                                           (settings.voice2, settings.presenter_name2))):
+            if not voice:
+                continue
+            model = os.path.join(APP_DIR, "voices", f"{voice}.onnx")
+            if not os.path.exists(model):
+                fallback = os.path.join(APP_DIR, "voices", f"{FALLBACK_VOICE}.onnx")
+                if n == 0 and os.path.exists(fallback):
+                    log.warning("voice %s isn't installed - using %s (run update-radio)", voice, FALLBACK_VOICE)
+                    voice, model = FALLBACK_VOICE, fallback
+                else:
+                    log.warning("voice %s isn't installed - run update-radio", voice)
+                    continue
+            if any(p.voice == voice for p in self.presenters):
+                continue
+            self.presenters.append(Presenter(name.strip() or _name_from_voice(voice), voice, model))
         os.makedirs(VOICE_DIR, exist_ok=True)
 
     @property
     def available(self) -> bool:
-        return self.s.dj_enabled and os.path.exists(PIPER) and os.path.exists(self.model)
+        return self.s.dj_enabled and os.path.exists(PIPER) and bool(self.presenters)
+
+    @property
+    def model(self) -> str:
+        return self.presenters[0].model if self.presenters else ""
 
     @property
     def voice_name(self) -> str:
-        return os.path.basename(self.model)[:-len(".onnx")]
+        return " + ".join(p.voice for p in self.presenters)
+
+    def presenter_at(self, when: float) -> int:
+        """Which presenter is on air at a time: they take turns by the clock."""
+        if len(self.presenters) < 2:
+            return 0
+        t = time.localtime(when)
+        hours = t.tm_hour + t.tm_min / 60
+        return int(hours // max(0.25, self.s.shift_hours)) % len(self.presenters)
+
+    def shift_end(self, when: float) -> float:
+        """When the turn that's on air at `when` ends."""
+        step = max(0.25, self.s.shift_hours) * 3600
+        t = time.localtime(when)
+        midnight = when - (t.tm_hour * 3600 + t.tm_min * 60 + t.tm_sec)
+        return midnight + ((when - midnight) // step + 1) * step
 
     # ------------------------------------------------------------------ deciding
 
@@ -255,9 +298,37 @@ class DJ:
             f"Before that, {title}, from {artist}.",
         ], "back|" + (previous["chart_key"] or f"{artist}|{title}"))
 
-    def idents(self):
+    def idents(self, p=0):
         st = self.s.name
-        return [f"You're listening to {st}.", f"This is {st}.", f"More music on {st}."]
+        lines = [f"You're listening to {st}.", f"This is {st}.", f"More music on {st}."]
+        name = self.presenters[p].name if p < len(self.presenters) else ""
+        if name and len(self.presenters) > 1:
+            lines += [f"This is {name}, on {st}.", f"{name} here, on {st}."]
+        return lines
+
+    def _shift_words(self):
+        h = self.s.shift_hours
+        if h == 1:
+            return "hour"
+        if float(h).is_integer() and 1 < h <= 12:
+            return number_words(int(h)) + " hours"
+        return "few hours"
+
+    def handover(self, out_p, in_p):
+        """What the presenters say when they swap: ([lines in the outgoing voice], [lines in the incoming one])."""
+        st, hrs = self.s.name, self._shift_words()
+        a, b = self.presenters[out_p].name, self.presenters[in_p].name
+        if a and b:
+            outs = [f"That's my {hrs} done. Here's {b} with the next {hrs}.",
+                    f"That's all from me for now. Stay tuned, {b} is up next.",
+                    f"Time for me to hand over to {b}. See you later!"]
+            ins = [f"Thanks, {a}. Hello, I'm {b}, and this is {st}.",
+                   f"Hi, {b} here, with you for the next {hrs} on {st}.",
+                   f"Thanks, {a}! {b} with you now. Let's keep the music going."]
+        else:
+            outs = ["That's all from me for now. Stay tuned.", f"That's my {hrs} done. See you later!"]
+            ins = [f"Hello, and welcome to the next {hrs} on {st}.", f"Hi there, you're listening to {st}."]
+        return outs, ins
 
     def back_lines(self):
         return [line.format(station=self.s.name) for line in BACK_LINES]

@@ -180,6 +180,7 @@ PAGE = r"""<!DOCTYPE html>
         <div>Library</div><div id="library"></div>
         <div>Chart positions</div><div><span id="charts"></span><div class="bar"><i id="chartsBar"></i></div></div>
         <div>Levelling</div><div><span id="levelling"></span><div class="bar"><i id="levelBar"></i></div></div>
+        <div>Presenter</div><div id="presenter"></div>
         <div>DJ</div><div id="dj"></div>
         <div>Voiced ahead</div><div id="ahead"></div>
         <div>Standby</div><div id="standby"></div>
@@ -240,11 +241,12 @@ async function refresh() {
     $("levelling").textContent = l.levelled + " of " + l.total + " tracks";
     $("levelBar").style.width = (l.total ? 100 * l.levelled / l.total : 0) + "%";
     $("dj").textContent = s.dj;
+    $("presenter").textContent = s.presenter || "—";
     $("ahead").textContent = s.voiced_ahead || "—";
     const cu = s.coming_up || [];
     $("comingBox").hidden = !cu.length;
     $("coming").innerHTML = cu.map(c => '<li><span>' + esc(c.artist) + ' – ' + esc(c.title) + '</span>' +
-      (c.dj === "ready" ? ' <span class="chip">DJ ready</span>' : c.dj === "waiting" ? ' <span class="sb">DJ voicing</span>' : '') +
+      (c.dj === "ready" ? ' <span class="chip">' + esc(c.presenter || "DJ") + ' ready</span>' : c.dj === "waiting" ? ' <span class="sb">' + esc(c.presenter || "DJ") + ' voicing</span>' : '') +
       '</li>').join("");
     $("standby").textContent = s.standby_tracks + " tracks, " + s.standby_messages + " messages";
     $("backup").textContent = s.backup || "—";

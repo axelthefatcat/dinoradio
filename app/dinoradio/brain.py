@@ -54,13 +54,14 @@ class Brain:
         self.charts = Charts(settings)
         self.picker = Picker(settings)
         self.dj = DJ(settings)
-        self.voices = voices.VoiceCache(settings, self.dj.model, self.stop)
+        self.voices = voices.VoiceCache(settings, {p.voice: p.model for p in self.dj.presenters}, self.stop)
+        self.last_presenter = None      # who presented the last song (for handovers)
         self.voices.filler = self._lines_to_voice_ahead
         self.plan = collections.deque()  # songs chosen in advance: {"row", "talk", "back", "ident"}
         self.silent_for = 0             # songs since the DJ last actually spoke
         self.weather_line = None        # (text, when) - waiting to be voiced / said
         self.say_at = 0
-        self.ahead = {"top10": [0, 0], "chart": [0, 0]}     # intros voiced ahead: [ready, total]
+        self.ahead = {}                 # voice -> {"top10": [ready, total], "chart": [...]}
         self.ahead_checked = 0
         self.ahead_idle_until = 0
         self.weather = Weather(settings)
@@ -75,7 +76,6 @@ class Brain:
         self.ok_in_a_row = 0
         self.fail_in_a_row = 0
         self.nas_message = "Not checked yet"
-        self.standby_voice = []
         self.recent_standby = []
         self.say_next = None            # text to say over the next song once it's voiced (dinoradio say)
         self.load_failures = 0
@@ -187,9 +187,23 @@ class Brain:
         finally:
             self.preparing = False
 
+    def _voice(self, p):
+        return self.dj.presenters[p].voice if p < len(self.dj.presenters) else None
+
+    def _next_start(self):
+        """Roughly when the next song to be pushed will start."""
+        t = time.time()
+        n = self.now
+        if n is not None and n.started and n.row is not None and n.row["duration"]:
+            t = max(t, n.started + n.row["duration"] - self.s.crossfade_seconds)
+        for i in self.items.values():
+            if i.started is None:
+                t += ((i.row["duration"] if i.row is not None else None) or 210) - self.s.crossfade_seconds
+        return t
+
     def _plan_songs(self):
         """Keeps the next few songs chosen in advance, and asks for their DJ lines to be voiced -
-        the nearest first."""
+        the nearest first, in the voice of whoever will be presenting when each one plays."""
         while len(self.plan) < max(1, self.s.plan_ahead):
             taken = [i.row for i in self.items.values() if i.row is not None] + [p["row"] for p in self.plan]
             row = self.picker.pick(exclude_ids={r["id"] for r in taken},
@@ -207,14 +221,33 @@ class Brain:
                 if entry["talk"] and prev is not None and random.random() * 100 < self.s.back_announce_chance:
                     entry["back"] = self.dj.back_announce(prev)
                 if entry["talk"] and random.random() * 100 < self.s.station_ident_chance:
-                    entry["ident"] = random.choice(self.dj.idents())
+                    entry["ident"] = random.randrange(100)       # which ident: chosen once the presenter is known
             self.plan.append(entry)
-        if self.dj.available:
-            for n, e in enumerate(self.plan):
-                if e["talk"]:
-                    self.voices.want(self.dj.intro(e["row"]), 10 + n)
-                    for extra in (e["back"], e["ident"]):
-                        self.voices.want(extra, 40 + n)
+        if not self.dj.available:
+            return
+        eta = self._next_start()
+        for n, e in enumerate(self.plan):
+            e["p"] = self.dj.presenter_at(eta)
+            eta += (e["row"]["duration"] or 210) - self.s.crossfade_seconds
+            voice = self._voice(e["p"])
+            if e["talk"]:
+                self.voices.want(self.dj.intro(e["row"]), 10 + n, voice=voice)
+                self.voices.want(e["back"], 40 + n, voice=voice)
+                if e["ident"] is not None:
+                    self.voices.want(self._ident(e), 40 + n, voice=voice)
+        # the handover, in both voices, well before it's needed
+        if len(self.dj.presenters) > 1:
+            now_p = self.dj.presenter_at(time.time())
+            nxt = (now_p + 1) % len(self.dj.presenters)
+            outs, ins = self.dj.handover(now_p, nxt)
+            for t in outs:
+                self.voices.want(t, 20, voice=self._voice(now_p))
+            for t in ins:
+                self.voices.want(t, 20, voice=self._voice(nxt))
+
+    def _ident(self, entry):
+        lines = self.dj.idents(entry.get("p", 0))
+        return lines[entry["ident"] % len(lines)]
 
     def _song_item(self):
         self._plan_songs()
@@ -226,6 +259,7 @@ class Brain:
         # Measure its loudness now if there's time (a song is playing); otherwise it plays unlevelled this once
         if row["gain"] is None and self.s.levelling and not self.standby and self.now is not None:
             row["gain"] = self.lib.measure(row["id"], row["path"], timeout=120)
+        entry["p"] = self.dj.presenter_at(self._next_start()) if self.dj.available else 0
         clips, words = self._link(entry)
         self._plan_songs()
         return Item("song", row["path"], row=row, voice=clips, title=row["title"], artist=row["artist"],
@@ -237,45 +271,63 @@ class Brain:
         if not self.dj.available:
             return [], []
         v = self.voices
+        p = entry["p"]
+        voice = self._voice(p)
         clips, words = [], []
 
-        def add(text, kind=voices.KEEP):
-            p = v.ready(text, kind)
-            if p:
-                clips.append(p)
+        def add(text, kind=voices.KEEP, in_voice=None):
+            f = v.ready(text, kind, in_voice or voice)
+            if f:
+                clips.append(f)
                 words.append(text)
-            return p
+            return f
 
         special = False
+        # a change of presenter: the outgoing one says goodbye, the new one says hello
+        last = self.last_presenter
+        self.last_presenter = p
+        if last is not None and last != p and last < len(self.dj.presenters):
+            outs, ins = self.dj.handover(last, p)
+            o = [t for t in outs if v.ready(t, voices.KEEP, self._voice(last))]
+            i = [t for t in ins if v.ready(t, voices.KEEP, voice)]
+            if o and i:
+                add(random.choice(o), in_voice=self._voice(last))
+                add(random.choice(i))
+                special = True
+                log.info("handover: %s -> %s", self.dj.presenters[last].name or last,
+                         self.dj.presenters[p].name or p)
         if self.back_on_air:
             self.back_on_air = False
-            special = any(add(t) for t in random.sample(self.dj.back_lines(), 2))
+            special = any(add(t) for t in random.sample(self.dj.back_lines(), 2)) or special
         if self.say_next:
-            if add(self.say_next, voices.SHORT):
+            text, sv = self.say_next
+            if add(text, voices.SHORT, sv):
                 self.say_next, special = None, True
             elif time.time() - self.say_at > 3600:
-                log.info("gave up waiting for the voice for: %s", self.say_next)
+                log.info("gave up waiting for the voice for: %s", text)
                 self.say_next = None
         if self.weather_line and not special:
-            text, when = self.weather_line
-            if add(text, voices.SHORT):
+            text, when, wv = self.weather_line
+            if add(text, voices.SHORT, wv):
                 self.weather_line, special = None, True
             elif time.time() - when > 45 * 60:
                 log.info("the weather wasn't voiced in time - skipped this hour")
                 self.weather_line = None
         intro = self.dj.intro(entry["row"])
-        if v.ready(intro) and (entry["talk"] or special or self.silent_for + 1 >= max(1, self.s.at_least_every)):
+        if v.ready(intro, voices.KEEP, voice) and \
+                (entry["talk"] or special or self.silent_for + 1 >= max(1, self.s.at_least_every)):
             if not special:
-                for extra in (entry["back"], entry["ident"]):
-                    if extra:
-                        add(extra)
+                if entry["back"]:
+                    add(entry["back"])
+                if entry["ident"] is not None:
+                    add(self._ident(entry))
             add(intro)
         self.silent_for = 0 if clips else self.silent_for + 1
         return clips, words
 
     def _lines_to_voice_ahead(self):
         """For quiet moments: introductions for the top 10 hits, then the other chart hits,
-        that haven't been voiced yet. Also keeps count for the status page."""
+        that haven't been voiced yet - in every presenter's voice. Also keeps count for the status page."""
         if not self.dj.available or time.time() < self.ahead_idle_until:
             return []
         rows = connect().execute(
@@ -283,20 +335,24 @@ class Brain:
                FROM tracks t JOIN charts c ON c.key = t.chart_key
                WHERE c.position BETWEEN 1 AND 100 GROUP BY t.chart_key ORDER BY c.position, t.chart_key""").fetchall()
         todo = {"top10": [], "chart": []}
-        counts = {"top10": [0, 0], "chart": [0, 0]}
+        counts = {}
         christmas_ok = self.picker._christmas_allowed()
+        voice_list = [p.voice for p in self.dj.presenters]
+        for pr in self.dj.presenters:
+            counts[pr.voice] = {"top10": [0, 0], "chart": [0, 0]}
         for r in rows:
             if not christmas_ok and picker_christmas(r["title"]):
                 continue
             g = "top10" if r["position"] <= 10 else "chart"
             text = self.dj.intro(r)
-            counts[g][1] += 1
-            if self.voices.ready(text):
-                counts[g][0] += 1
-            else:
-                todo[g].append(text)
+            for voice in voice_list:
+                counts[voice][g][1] += 1
+                if self.voices.ready(text, voices.KEEP, voice):
+                    counts[voice][g][0] += 1
+                else:
+                    todo[g].append((voice, text))
         self.ahead = counts
-        out = todo["top10"][:5] + (todo["chart"][:5] if self.s.chart_chance > 0 else [])
+        out = todo["top10"][:8] + (todo["chart"][:8] if self.s.chart_chance > 0 else [])
         if not out:
             self.ahead_idle_until = time.time() + 600     # all done - look again in a while (new music)
         return out
@@ -312,8 +368,9 @@ class Brain:
         del self.recent_standby[:-20]
         # the "please hold" message on the first standby track, then every few tracks
         voice = []
-        if self.standby_voice and self.standby_count % max(1, self.s.message_every) == 0:
-            voice = [random.choice(self.standby_voice)]
+        msgs = self._standby_messages()
+        if msgs and self.standby_count % max(1, self.s.message_every) == 0:
+            voice = [random.choice(msgs)]
         self.standby_count += 1
         title, artist = os.path.splitext(os.path.basename(path))[0], self.s.name
         row = connect().execute("SELECT artist, title FROM tracks WHERE path LIKE ? LIMIT 1",
@@ -323,26 +380,38 @@ class Brain:
         return Item("standby", path, voice=voice, title=title, artist=artist,
                     script="(standby message)" if voice else "")
 
+    def _standby_messages(self, first_only=False):
+        """The 'please hold' clips in the voice of whoever is presenting (or anyone's, if theirs aren't ready)."""
+        if not self.dj.available:
+            return []
+        voice = self._voice(self.dj.presenter_at(time.time()))
+        lines = self.dj.standby_lines()[:2 if first_only else None]
+        mine = [f for f in (self.voices.ready(t, voices.STANDBY, voice) for t in lines) if f]
+        if mine:
+            return mine
+        for pr in self.dj.presenters:
+            other = [f for f in (self.voices.ready(t, voices.STANDBY, pr.voice) for t in lines) if f]
+            if other:
+                return other
+        return []
+
     def _prepare_standby_voice(self):
         """The 'please hold' messages are voiced first and kept, so they work without the NAS."""
         if not self.dj.available:
             return
         lines = self.dj.standby_lines()
-        # the first apology straight away; the rest after the next songs' introductions
-        for n, t in enumerate(lines):
-            self.voices.want(t, 0 if n == 0 else 45, voices.STANDBY)
-        for t in self.dj.back_lines():
-            self.voices.want(t, 45)
-        for t in self.dj.idents():
-            self.voices.want(t, 50)
-        files = []
+        for n, pr in enumerate(self.dj.presenters):
+            # the first apology straight away; the rest after the next songs' introductions
+            for k, t in enumerate(lines):
+                self.voices.want(t, 0 if k == 0 else 45 + n, voices.STANDBY, pr.voice)
+            for t in self.dj.back_lines():
+                self.voices.want(t, 45 + n, voice=pr.voice)
+            for t in self.dj.idents(n):
+                self.voices.want(t, 50 + n, voice=pr.voice)
         for t in lines:
-            p = self.voices.wait_for(t, voices.STANDBY, 3 * 3600)
-            if p:
-                files.append(p)
-                self.standby_voice = list(files)
-        if files:
-            log.info("standby messages ready (%d)", len(files))
+            for pr in self.dj.presenters:
+                self.voices.wait_for(t, voices.STANDBY, 3 * 3600, pr.voice)
+        log.info("standby messages ready")
 
     def _dj_loop(self):
         """Fetches the weather when it's due, so it can be voiced before it's read out."""
@@ -350,8 +419,9 @@ class Brain:
             if self.dj.available and not self.standby and self.weather_line is None:
                 line = self.weather.take()
                 if line:
-                    self.weather_line = (line, time.time())
-                    self.voices.want(line, 1, voices.SHORT)
+                    voice = self._voice(self.dj.presenter_at(time.time() + 300))
+                    self.weather_line = (line, time.time(), voice)
+                    self.voices.want(line, 1, voices.SHORT, voice)
             self.stop.wait(30)
 
     # ================================================================== the NAS
@@ -398,9 +468,10 @@ class Brain:
         self.standby_count = 1          # the apology plays now, so the next message comes a few tracks later
         self.load_failures = 0
         # Apologise straight away, then the standby loop takes over
-        if self.standby_voice:
+        msgs = self._standby_messages(first_only=True)
+        if msgs:
             try:
-                self.engine.say(random.choice(self.standby_voice[:2]))
+                self.engine.say(random.choice(msgs))
             except OSError:
                 pass
         # Whatever is playing or queued from the NAS won't play now: clear it and start the standby loop
@@ -517,12 +588,11 @@ class Brain:
             "charts": {**self.charts.counts(), "message": self.charts.message},
             "dj": ("on - " + self.voices.status()) if self.dj.available else
                   ("off" if not self.s.dj_enabled else "voice not installed"),
+            "presenter": self._presenter_text() if self.dj.available else None,
             "voiced_ahead": self._ahead_text() if self.dj.available else None,
-            "coming_up": [{"artist": p["row"]["artist"], "title": p["row"]["title"],
-                           "dj": "ready" if p["talk"] and self.voices.ready(self.dj.intro(p["row"]))
-                           else ("waiting" if p["talk"] else None)} for p in list(self.plan)],
+            "coming_up": [self._coming(p) for p in list(self.plan)],
             "standby_tracks": len(config.standby_tracks(self.s)),
-            "standby_messages": len(self.standby_voice),
+            "standby_messages": len(self._standby_messages()),
             "backup": self.backup_message,
             "weather": self.weather.message,
             "history": self.history[:10],
@@ -531,10 +601,36 @@ class Brain:
         }
 
     def _ahead_text(self):
-        t, c = self.ahead["top10"], self.ahead["chart"]
-        if not t[1] and not c[1]:
+        if not self.ahead:
             return "Counting..."
-        return f"Top 10 hits {t[0]} of {t[1]}, other chart hits {c[0]} of {c[1]}"
+        parts = []
+        for pr in self.dj.presenters:
+            a = self.ahead.get(pr.voice)
+            if not a:
+                continue
+            t, c = a["top10"], a["chart"]
+            who = (pr.name or pr.voice) + ": " if len(self.dj.presenters) > 1 else ""
+            parts.append(f"{who}top 10 hits {t[0]} of {t[1]}, other chart hits {c[0]} of {c[1]}")
+        return "; ".join(parts) or "Counting..."
+
+    def _presenter_text(self):
+        now = time.time()
+        pr = self.dj.presenters[self.dj.presenter_at(now)]
+        name = pr.name or pr.voice
+        if len(self.dj.presenters) < 2:
+            return name
+        end = self.dj.shift_end(now)
+        nxt = self.dj.presenters[self.dj.presenter_at(end + 60)]
+        return f"{name} until {time.strftime('%H:%M', time.localtime(end))}, then {nxt.name or nxt.voice}"
+
+    def _coming(self, e):
+        info = {"artist": e["row"]["artist"], "title": e["row"]["title"], "dj": None}
+        if e["talk"] and self.dj.available:
+            voice = self._voice(e.get("p", 0))
+            info["dj"] = "ready" if self.voices.ready(self.dj.intro(e["row"]), voices.KEEP, voice) else "waiting"
+            if len(self.dj.presenters) > 1:
+                info["presenter"] = self.dj.presenters[e.get("p", 0)].name or voice
+        return info
 
     def _write_status(self):
         try:
@@ -567,9 +663,10 @@ class Brain:
         if cmd == "say":
             if not self.dj.available:
                 return "The DJ voice isn't available."
-            self.say_next = arg.strip()
+            voice = self._voice(self.dj.presenter_at(time.time() + 300))
+            self.say_next = (arg.strip(), voice)
             self.say_at = time.time()
-            self.voices.want(self.say_next, 0, voices.SHORT)
+            self.voices.want(arg.strip(), 0, voices.SHORT, voice)
             return ("The DJ will say that over the first song after it's been voiced "
                     "(a few minutes - longer with a high-quality voice).")
         if cmd == "standby":

@@ -28,6 +28,12 @@ artist_gap = 15                   # an artist won't play again within this many 
 [dj]
 enabled = true
 voice = "en_GB-cori-medium"       # or "en_GB-cori-high" (clearer, much slower) - then run update-radio
+name = ""                         # the presenter's name - blank = from the voice (Cori)
+# A second presenter taking turns, e.g. voice2 = "en_GB-alan-medium" (blank = one presenter all day).
+# Voices to try: https://rhasspy.github.io/piper-samples - run update-radio after changing a voice.
+voice2 = ""
+name2 = ""
+shift_hours = 2                   # each presenter's turn on air, by the clock (2 = midnight-2am, 2-4am...)
 # Chance (%) the DJ introduces the next song...
 top10_chance = 100                # ...when it was a top 10 hit
 chart_chance = 50                 # ...when it charted at 11-100

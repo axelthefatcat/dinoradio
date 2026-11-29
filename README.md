@@ -25,6 +25,9 @@ simple Alexa skill), a web browser, VLC, or any internet-radio player.
   In quiet moments it voices the introductions for the biggest hits in your library ahead of time.
   If a line isn't ready in time, that song plays without a link. That's how a slow,
   high-quality voice works even on a Raspberry Pi 2.
+- **Two presenters, if you like.** Give the DJ a second voice and they take turns by the clock
+  (2 hours each by default), with a proper handover: *"That's my two hours done. Here's Alan
+  with the next two."* *"Thanks, Cori. Hello, I'm Alan, and this is…"*
 - **The weather, once an hour.** At a random time each hour (7am–10pm by default), the DJ reads
   the weather for your town before a song: what it's doing, the temperature, the wind, and whether
   rain's on the way. It comes from [Open-Meteo](https://open-meteo.com), with no account needed.
@@ -97,8 +100,9 @@ Open **`http://<the Pi>:8080`** in any browser on your network for the status pa
 | `dinoradio stream` | Show the stream address |
 
 All the settings are in `/etc/dinoradio/settings.toml`. That includes the mix percentages, how
-often the DJ talks, the DJ voice (`en_GB-cori-medium`, or the clearer but much slower `en_GB-cori-high`; run
-`update-radio` after changing it), the weather town, crossfade length, levelling, Christmas songs (December only by default),
+often the DJ talks, the DJ voice (`en_GB-cori-medium`, or the clearer but much slower `en_GB-cori-high`), a second
+presenter (`voice2`, e.g. `en_GB-alan-medium`, plus their names and how long each is on air; run
+`update-radio` after changing a voice), the weather town, crossfade length, levelling, Christmas songs (December only by default),
 genres to leave out, and the standby and backup options. `dinoradio settings` opens the file
 and offers to restart afterwards.
 

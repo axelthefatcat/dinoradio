@@ -129,22 +129,30 @@ else
   if [ -f "$ETC/settings.toml" ]; then
     SET_VOICE=$(sed -n '/^\[dj\]/,/^\[/ s/^voice *= *"\([^"]*\)".*/\1/p' "$ETC/settings.toml" | head -1)
     [ -n "$SET_VOICE" ] && VOICE="$SET_VOICE"
+    VOICE2=$(sed -n '/^\[dj\]/,/^\[/ s/^voice2 *= *"\([^"]*\)".*/\1/p' "$ETC/settings.toml" | head -1)
   fi
   # The chosen voice, plus the standard one as a fall-back if the chosen one is too slow for this Pi.
   # en_GB-cori-high  ->  en/en_GB/cori/high/en_GB-cori-high.onnx
-  for V in "$VOICE" en_GB-cori-medium; do
+  # The second presenter's voice too, if there is one.
+  for V in "$VOICE" en_GB-cori-medium ${VOICE2:+"$VOICE2"}; do
     if [[ "$V" =~ ^(([a-z]+)_[A-Z]+)-([a-z0-9_]+)-(x_low|low|medium|high)$ ]]; then
       VOICE_PATH="${BASH_REMATCH[2]}/${BASH_REMATCH[1]}/${BASH_REMATCH[3]}/${BASH_REMATCH[4]}"
     else
+      [ "$V" = "${VOICE2:-}" ] && { warn "voice2 \"$V\" isn't a Piper voice name (like en_GB-alan-medium) - skipped"; continue; }
       die "the voice \"$V\" in the settings isn't a Piper voice name (like en_GB-cori-high)"
     fi
     for ext in onnx onnx.json; do
       if [ ! -s "$APP/voices/$V.$ext" ]; then
-        curl -fsSL "$VOICES_URL/$VOICE_PATH/$V.$ext?download=true" -o "$APP/voices/$V.$ext.part" \
-          || die "couldn't download the $V voice from huggingface.co"
-        mv "$APP/voices/$V.$ext.part" "$APP/voices/$V.$ext"
+        if curl -fsSL "$VOICES_URL/$VOICE_PATH/$V.$ext?download=true" -o "$APP/voices/$V.$ext.part"; then
+          mv "$APP/voices/$V.$ext.part" "$APP/voices/$V.$ext"
+        elif [ "$V" = "${VOICE2:-}" ]; then
+          rm -f "$APP/voices/$V.$ext.part"; warn "couldn't download the $V voice - check the name in voice2"; break
+        else
+          die "couldn't download the $V voice from huggingface.co"
+        fi
       fi
     done
+    if [ "$V" = "${VOICE2:-}" ] && [ -s "$APP/voices/$V.onnx" ]; then ok "Second presenter's voice ready ($V)"; fi
   done
   if echo "Testing, testing." | LD_LIBRARY_PATH="$APP/piper" "$APP/piper/piper" --model "$APP/voices/$VOICE.onnx" \
        --output_file /tmp/dj-test.wav >/dev/null 2>&1 && [ -s /tmp/dj-test.wav ]; then
@@ -307,6 +315,20 @@ elif ! grep -q '^\[backup\]' "$ETC/settings.toml"; then
 fi
 if ! grep -q '^\[web\]' "$ETC/settings.toml"; then
   { echo; sed -n '/^\[web\]/,$p' "$HERE/settings.template.toml"; } >> "$ETC/settings.toml"
+fi
+if ! grep -q '^voice2 *=' "$ETC/settings.toml"; then
+  # settings for a second presenter (off until voice2 is filled in)
+  python3 - "$ETC/settings.toml" "$HERE/settings.template.toml" <<'PRESENTERS'
+import re, sys
+path, tpl = sys.argv[1], open(sys.argv[2]).read()
+block = tpl[tpl.index('\nname = ""') + 1: tpl.index("\n", tpl.index("shift_hours")) + 1]
+s = open(path).read()
+m = re.search(r"^\[dj\][^\[]*?^voice *=[^\n]*\n", s, re.M)
+if m:
+    s = s[:m.end()] + block + s[m.end():]
+    open(path, "w").write(s)
+PRESENTERS
+  ok "Settings for a second presenter added (see voice2 in: dinoradio settings)"
 fi
 if ! grep -q '^\[weather\]' "$ETC/settings.toml"; then
   say "Weather"

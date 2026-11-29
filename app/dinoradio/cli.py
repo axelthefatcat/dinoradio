@@ -62,6 +62,8 @@ def show_status():
     print(f"  Chart positions {ch['checked']} of {ch['songs']} songs looked up - {ch['top10']} top 10 hits, "
           f"{ch['hits']} chart hits ({ch['message']})")
     print(f"  Levelling       {lv['levelled']} of {lv['total']} tracks measured")
+    if st.get("presenter"):
+        print(f"  Presenter       {st['presenter']}")
     print(f"  DJ              {st['dj']}")
     if st.get("voiced_ahead"):
         print(f"  Voiced ahead    {st['voiced_ahead']}")
@@ -72,7 +74,8 @@ def show_status():
     if st.get("coming_up"):
         print("\n  Coming up")
         for c in st["coming_up"]:
-            mark = {"ready": "  (DJ ready)", "waiting": "  (DJ voicing)"}.get(c.get("dj"), "")
+            who = c.get("presenter") or "DJ"
+            mark = {"ready": f"  ({who} ready)", "waiting": f"  ({who} voicing)"}.get(c.get("dj"), "")
             print(f"    {c['artist']} - {c['title']}{mark}")
     if st.get("history"):
         print("\n  Recently played")
