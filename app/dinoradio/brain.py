@@ -31,6 +31,9 @@ REMOUNT = "/usr/local/sbin/dinoradio-remount"
 AUDIO_EXT = (".mp3", ".flac", ".m4a", ".ogg", ".opus", ".wav", ".aac")
 
 
+REMIND_SLACK = 7       # a "takes over in N minutes" reminder can be up to this many minutes either side
+
+
 def picker_christmas(title):
     return bool(_CHRISTMAS.search(title or ""))
 
@@ -56,6 +59,7 @@ class Brain:
         self.dj = DJ(settings)
         self.voices = voices.VoiceCache(settings, {p.voice: p.model for p in self.dj.presenters}, self.stop)
         self.last_presenter = None      # who presented the last song (for handovers)
+        self.reminded = set()           # (end of turn, minutes) reminders already given
         self.voices.filler = self._lines_to_voice_ahead
         self.plan = collections.deque()  # songs chosen in advance: {"row", "talk", "back", "ident"}
         self.silent_for = 0             # songs since the DJ last actually spoke
@@ -244,6 +248,11 @@ class Brain:
                 self.voices.want(t, 20, voice=self._voice(now_p))
             for t in ins:
                 self.voices.want(t, 20, voice=self._voice(nxt))
+            after = (nxt + 1) % len(self.dj.presenters)
+            for out_p, in_p, prio in ((now_p, nxt, 30), (nxt, after, 60)):
+                for target in self.s.handover_reminders:
+                    for m in range(max(1, target - REMIND_SLACK), target + REMIND_SLACK + 1):
+                        self.voices.want(self.dj.handover_soon(out_p, in_p, m), prio, voice=self._voice(out_p))
 
     def _ident(self, entry):
         lines = self.dj.idents(entry.get("p", 0))
@@ -259,7 +268,8 @@ class Brain:
         # Measure its loudness now if there's time (a song is playing); otherwise it plays unlevelled this once
         if row["gain"] is None and self.s.levelling and not self.standby and self.now is not None:
             row["gain"] = self.lib.measure(row["id"], row["path"], timeout=120)
-        entry["p"] = self.dj.presenter_at(self._next_start()) if self.dj.available else 0
+        entry["start"] = self._next_start()
+        entry["p"] = self.dj.presenter_at(entry["start"]) if self.dj.available else 0
         clips, words = self._link(entry)
         self._plan_songs()
         return Item("song", row["path"], row=row, voice=clips, title=row["title"], artist=row["artist"],
@@ -313,6 +323,19 @@ class Brain:
             elif time.time() - when > 45 * 60:
                 log.info("the weather wasn't voiced in time - skipped this hour")
                 self.weather_line = None
+        # near the end of a turn: "Alan takes over in thirty-seven minutes"
+        if len(self.dj.presenters) > 1 and not special and self.s.handover_reminders:
+            start = entry.get("start") or time.time()
+            end = self.dj.shift_end(start)
+            self.reminded = {k for k in self.reminded if k[0] > start - 3600}
+            left = round((end - start - self.s.talk_delay_seconds) / 60)
+            nxt = self.dj.presenter_at(end + 60)
+            for target in self.s.handover_reminders:
+                if (end, target) not in self.reminded and abs(left - target) <= REMIND_SLACK:
+                    if add(self.dj.handover_soon(p, nxt, left)):
+                        self.reminded.add((end, target))
+                        special = True
+                    break
         intro = self.dj.intro(entry["row"])
         if v.ready(intro, voices.KEEP, voice) and \
                 (entry["talk"] or special or self.silent_for + 1 >= max(1, self.s.at_least_every)):

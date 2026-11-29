@@ -26,7 +26,9 @@ simple Alexa skill), a web browser, VLC, or any internet-radio player.
   If a line isn't ready in time, that song plays without a link. That's how a slow,
   high-quality voice works even on a Raspberry Pi 2.
 - **Two presenters, if you like.** Give the DJ a second voice and they take turns by the clock
-  (2 hours each by default), with a proper handover: *"That's my two hours done. Here's Alan
+  (2 hours each by default, changing on the even hours). Near the end of a turn the DJ gives a
+  heads-up (*"Stay with us. Alan takes over in twenty minutes."*), then a proper handover:
+  *"That's my two hours done. Here's Alan
   with the next two."* *"Thanks, Cori. Hello, I'm Alan, and this is…"*
 - **The weather, once an hour.** At a random time each hour (7am–10pm by default), the DJ reads
   the weather for your town before a song: what it's doing, the temperature, the wind, and whether

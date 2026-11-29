@@ -314,6 +314,16 @@ class DJ:
             return number_words(int(h)) + " hours"
         return "few hours"
 
+    def handover_soon(self, out_p, in_p, minutes):
+        """A reminder near the end of a turn: 'Alan takes over in thirty-seven minutes.'"""
+        b = self.presenters[in_p].name
+        if not b or minutes < 1:
+            return None
+        m = number_words(minutes) + (" minute" if minutes == 1 else " minutes")
+        return _pick([f"And in {m}, {b} will be here to take over.",
+                      f"Stay with us. {b} takes over in {m}.",
+                      f"Just {m} now until {b} takes over."], f"soon|{b}|{minutes}")
+
     def handover(self, out_p, in_p):
         """What the presenters say when they swap: ([lines in the outgoing voice], [lines in the incoming one])."""
         st, hrs = self.s.name, self._shift_words()

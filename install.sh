@@ -330,6 +330,9 @@ if m:
 PRESENTERS
   ok "Settings for a second presenter added (see voice2 in: dinoradio settings)"
 fi
+if grep -q '^shift_hours *=' "$ETC/settings.toml" && ! grep -q '^handover_reminders *=' "$ETC/settings.toml"; then
+  sed -i "/^shift_hours *=/a $(grep '^handover_reminders' "$HERE/settings.template.toml" | sed 's/[\/&]/\\&/g')" "$ETC/settings.toml"
+fi
 if ! grep -q '^\[weather\]' "$ETC/settings.toml"; then
   say "Weather"
   WEATHER=$(ask "Town for the DJ's hourly weather, e.g. York (blank = no weather)" "")

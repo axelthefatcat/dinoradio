@@ -40,6 +40,7 @@ class Settings:
     voice2: str = ""                     # a second presenter, taking turns - blank = one presenter all day
     presenter_name2: str = ""
     shift_hours: float = 2.0             # how long each presenter is on air before handing over
+    handover_reminders: list = field(default_factory=lambda: [40, 20])   # "X takes over in N minutes"
     top10_chance: int = 100
     chart_chance: int = 50
     other_chance: int = 17
@@ -86,7 +87,7 @@ SECTIONS = {
     "mix": {"top10_percent": "top10_percent", "chart_percent": "chart_percent", "other_percent": "other_percent",
             "song_repeat_hours": "song_repeat_hours", "artist_gap": "artist_gap"},
     "dj": {"enabled": "dj_enabled", "voice": "voice", "name": "presenter_name", "voice2": "voice2",
-           "name2": "presenter_name2", "shift_hours": "shift_hours", "top10_chance": "top10_chance", "chart_chance": "chart_chance",
+           "name2": "presenter_name2", "shift_hours": "shift_hours", "handover_reminders": "handover_reminders", "top10_chance": "top10_chance", "chart_chance": "chart_chance",
            "other_chance": "other_chance", "max_in_a_row": "max_in_a_row", "at_least_every": "at_least_every",
            "back_announce_chance": "back_announce_chance", "station_ident_chance": "station_ident_chance",
            "talk_delay_seconds": "talk_delay_seconds", "duck_percent": "duck_percent", "voice_volume": "voice_volume",
