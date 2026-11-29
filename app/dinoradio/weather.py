@@ -19,8 +19,8 @@ log = logging.getLogger("weather")
 PLACE_FILE = os.path.join(DATA_DIR, "weather-place.json")
 
 CONDITIONS = {
-    0: ("clear skies", "sunshine"), 1: ("mostly clear skies", "mostly sunny"), 2: ("some cloud about", "sunny spells"),
-    3: ("grey and overcast", "grey and overcast"), 45: ("foggy", "foggy"), 48: ("freezing fog", "freezing fog"),
+    0: ("clear skies", "sunshine"), 1: ("mostly clear skies", "plenty of sunshine"), 2: ("some cloud about", "sunny spells"),
+    3: ("grey, overcast skies", "grey, overcast skies"), 45: ("fog", "fog"), 48: ("freezing fog", "freezing fog"),
     51: ("light drizzle", "light drizzle"), 53: ("drizzle", "drizzle"), 55: ("heavy drizzle", "heavy drizzle"),
     56: ("freezing drizzle", "freezing drizzle"), 57: ("freezing drizzle", "freezing drizzle"),
     61: ("light rain", "light rain"), 63: ("rain", "rain"), 65: ("heavy rain", "heavy rain"),
