@@ -77,7 +77,7 @@ def serve(brain, port: int):
                 if n > 100_000:
                     raise ValueError("too big")
                 body = json.loads(self.rfile.read(n) or b"{}")
-                ok, msg = brain.set_live(body.get("genres") or [], body.get("groups") or [])
+                ok, msg = brain.set_live(body.get("genres") or [], body.get("groups") or [], body.get("styles") or [])
             except Exception as e:
                 log.warning("mix change from the web page failed: %s", e)
                 ok, msg = False, "That didn't work - see the log."
@@ -215,6 +215,12 @@ PAGE = r"""<!DOCTYPE html>
         <button class="ghost" id="allGenres" type="button">All genres</button>
       </div>
       <div class="genres" id="genres"></div>
+      <div class="muted" style="margin:14px 0 6px">Styles <span id="styleSummary"></span></div>
+      <div class="mixtools" style="margin:0 0 8px">
+        <input type="search" id="styleFind" placeholder="Find a style…" aria-label="Find a style">
+        <button class="ghost" id="allStyles" type="button">All styles</button>
+      </div>
+      <div class="genres" id="styles"></div>
       <div class="mixtools">
         <button id="applyMix" type="button">Apply</button>
         <button class="ghost" id="resetMix" type="button">Back to normal</button>
@@ -263,12 +269,14 @@ function esc(s) { return String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","
 
 // ------------------------------------------------------------------ the mix panel
 const GROUP_NAMES = {top10: "Top 10 hits", chart: "Other chart hits", other: "Album tracks & unknown"};
-let mix = null, chosenGroups = new Set(), chosenGenres = new Set(), dirty = false;
+let mix = null, chosenGroups = new Set(), chosenGenres = new Set(), chosenStyles = new Set(), dirty = false;
 async function loadMix() {
   try {
     mix = await (await fetch("/api/live", {cache: "no-store"})).json();
-    chosenGroups = new Set(mix.chosen.groups); chosenGenres = new Set(mix.chosen.genres); dirty = false;
+    chosenGroups = new Set(mix.chosen.groups); chosenGenres = new Set(mix.chosen.genres);
+    chosenStyles = new Set(mix.chosen.styles || []); dirty = false;
     drawMix();
+    if (mix.styles_unread) setTimeout(() => { if (!dirty) loadMix(); }, 15000);   // styles still being read
   } catch (e) { $("mixMsg").textContent = "Couldn't load the mix settings."; }
 }
 function drawMix() {
@@ -279,39 +287,49 @@ function drawMix() {
     `<label class="tog ${chosenGroups.has(k) ? "on" : ""}"><input type="checkbox" data-g="${k}" ${chosenGroups.has(k) ? "checked" : ""}>` +
     `${GROUP_NAMES[k]} <span class="n">${(mix.groups[k] || 0).toLocaleString()}` +
     (chosenGroups.has(k) && on.length > 1 ? ` · ${Math.round(100 * Math.max(0, r[k]) / tot)}%` : "") + `</span></label>`).join("");
-  const find = $("genreFind").value.trim().toLowerCase();
-  const list = mix.genres.filter(g => !find || g.name.toLowerCase().includes(find) || chosenGenres.has(g.key));
-  const shown = find ? list : list.filter((g, i) => i < 60 || chosenGenres.has(g.key));
-  $("genres").innerHTML = shown.map(g =>
-    `<label class="tog ${chosenGenres.has(g.key) ? "on" : ""}"><input type="checkbox" data-k="${esc(g.key)}" ${chosenGenres.has(g.key) ? "checked" : ""}>` +
-    `${esc(g.name)} <span class="n">${g.count.toLocaleString()}</span></label>`).join("") +
-    (!find && list.length > shown.length ? `<span class="muted" style="padding:4px">+ ${list.length - shown.length} more - type to find them</span>` : "");
-  $("genreSummary").textContent = chosenGenres.size ? `(${chosenGenres.size} chosen)` : "(all)";
-  $("allGenres").disabled = !chosenGenres.size;
+  drawList("genres", mix.genres, chosenGenres, $("genreFind").value, "genreSummary", "allGenres", "");
+  drawList("styles", mix.styles || [], chosenStyles, $("styleFind").value, "styleSummary", "allStyles",
+    mix.styles_unread ? `Still reading styles from ${mix.styles_unread.toLocaleString()} songs' tags…` : "");
   $("mixCount").textContent = dirty ? "Not applied yet" : (mix.matching != null ? `${mix.matching.toLocaleString()} songs in the mix` : "");
 }
 $("groups").addEventListener("change", e => {
   const k = e.target.dataset.g; if (!k) return;
   e.target.checked ? chosenGroups.add(k) : chosenGroups.delete(k); dirty = true; drawMix();
 });
-$("genres").addEventListener("change", e => {
-  const k = e.target.dataset.k; if (k === undefined) return;
-  e.target.checked ? chosenGenres.add(k) : chosenGenres.delete(k); dirty = true; drawMix();
-});
-$("genreFind").addEventListener("input", drawMix);
-$("allGenres").onclick = () => { chosenGenres.clear(); dirty = true; drawMix(); };
-async function applyMix(groups, genres) {
+function drawList(id, items, chosen, findText, summaryId, allId, note) {
+  const find = findText.trim().toLowerCase();
+  const list = items.filter(g => !find || g.name.toLowerCase().includes(find) || chosen.has(g.key));
+  const shown = find ? list : list.filter((g, i) => i < 60 || chosen.has(g.key));
+  $(id).innerHTML = (note ? `<span class="muted" style="padding:4px;width:100%">${esc(note)}</span>` : "") +
+    (items.length ? "" : `<span class="muted" style="padding:4px">None found</span>`) +
+    shown.map(g =>
+    `<label class="tog ${chosen.has(g.key) ? "on" : ""}"><input type="checkbox" data-k="${esc(g.key)}" ${chosen.has(g.key) ? "checked" : ""}>` +
+    `${esc(g.name)} <span class="n">${g.count.toLocaleString()}</span></label>`).join("") +
+    (!find && list.length > shown.length ? `<span class="muted" style="padding:4px">+ ${list.length - shown.length} more - type to find them</span>` : "");
+  $(summaryId).textContent = chosen.size ? `(${chosen.size} chosen)` : "(all)";
+  $(allId).disabled = !chosen.size;
+}
+for (const [id, set, find, all] of [["genres", () => chosenGenres, "genreFind", "allGenres"],
+                                     ["styles", () => chosenStyles, "styleFind", "allStyles"]]) {
+  $(id).addEventListener("change", e => {
+    const k = e.target.dataset.k; if (k === undefined) return;
+    e.target.checked ? set().add(k) : set().delete(k); dirty = true; drawMix();
+  });
+  $(find).addEventListener("input", drawMix);
+  $(all).onclick = () => { set().clear(); dirty = true; drawMix(); };
+}
+async function applyMix(groups, genres, styles) {
   $("mixMsg").className = ""; $("mixMsg").textContent = "Applying…";
   try {
     const r = await fetch("/api/live", {method: "POST", headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({groups, genres})});
+      body: JSON.stringify({groups, genres, styles})});
     const d = await r.json();
     $("mixMsg").textContent = d.message; $("mixMsg").className = d.ok ? "" : "bad";
     if (d.ok) { await loadMix(); refresh(); }
   } catch (e) { $("mixMsg").textContent = "Couldn't reach the radio."; $("mixMsg").className = "bad"; }
 }
-$("applyMix").onclick = () => applyMix([...chosenGroups], [...chosenGenres]);
-$("resetMix").onclick = () => { $("genreFind").value = ""; applyMix(["top10", "chart", "other"], []); };
+$("applyMix").onclick = () => applyMix([...chosenGroups], [...chosenGenres], [...chosenStyles]);
+$("resetMix").onclick = () => { $("genreFind").value = ""; $("styleFind").value = ""; applyMix(["top10", "chart", "other"], [], []); };
 loadMix();
 
 async function refresh() {

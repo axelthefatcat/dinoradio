@@ -30,7 +30,8 @@ simple Alexa skill), a web browser, VLC, or any internet-radio player.
   heads-up (*"Stay with us. Alan takes over in twenty minutes."*), then a proper handover:
   *"That's my two hours done. Here's Alan
   with the next two."* *"Thanks, Cori. Hello, I'm Alan, and this is…"*
-- **Change the mix on the fly.** The status page has a Mix panel: pick one or more genres, and
+- **Change the mix on the fly.** The status page has a Mix panel: pick one or more genres and/or
+  styles (styles are read from the comment tag, separated by semicolons, e.g. `Synth-pop; New Wave`), and
   whether to play top 10 hits, other chart hits and/or album tracks (the usual ratio between
   them is kept). The song playing and the one queued after it carry on with their DJ links;
   the new mix starts straight after. Your choice is remembered after a restart.

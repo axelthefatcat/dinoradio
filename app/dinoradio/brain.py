@@ -201,8 +201,8 @@ class Brain:
         try:
             with open(self.LIVE_FILE) as f:
                 d = json.load(f)
-            self.picker.set_live(d.get("genres") or [], d.get("groups") or list(PICKER_GROUPS))
-            if d.get("genres") or len(self.picker.live["groups"]) < 3:
+            self.picker.set_live(d.get("genres") or [], d.get("groups") or list(PICKER_GROUPS), d.get("styles") or [])
+            if d.get("genres") or d.get("styles") or len(self.picker.live["groups"]) < 3:
                 log.info("mix from the web page: %s", self._live_text())
         except (OSError, ValueError):
             pass
@@ -212,20 +212,22 @@ class Brain:
         names = {"top10": "top 10 hits", "chart": "other chart hits", "other": "album tracks"}
         groups = "everything" if len(lv["groups"]) == 3 else " + ".join(names[g] for g in lv["groups"])
         genres = "all genres" if not lv["genres"] else ", ".join(lv["genres"])
-        return f"{groups}, {genres}"
+        styles = (", styles: " + ", ".join(lv["styles"])) if lv.get("styles") else ""
+        return f"{groups}, {genres}{styles}"
 
-    def set_live(self, genres, groups):
+    def set_live(self, genres, groups, styles=()):
         """New genres / mix from the web page. What's playing and the song already queued after it carry on
         as they are; planned songs that no longer fit are swapped for ones that do."""
         groups = [g for g in PICKER_GROUPS if g in (groups or [])]
         genres = sorted({str(g).strip().lower() for g in (genres or []) if str(g).strip()})
+        styles = sorted({str(g).strip().lower() for g in (styles or []) if str(g).strip()})
         if not groups:
             return False, "Choose at least one of top 10 hits, other chart hits or album tracks."
-        n = self.picker.count_matching(genres, groups)
+        n = self.picker.count_matching(genres, groups, styles)
         if n == 0:
             return False, "No songs in the library fit that - nothing changed."
         with self.plan_lock:
-            self.picker.set_live(genres, groups)
+            self.picker.set_live(genres, groups, styles)
             tmp = self.LIVE_FILE + ".part"
             with open(tmp, "w") as f:
                 json.dump(self.picker.live, f)
@@ -251,8 +253,9 @@ class Brain:
     def live_info(self):
         cat = self.picker.catalogue()
         lv = self.picker.live
-        return {"genres": cat["genres"], "groups": cat["groups"], "chosen": lv,
-                "matching": self.picker.count_matching(lv["genres"], lv["groups"]),
+        return {"genres": cat["genres"], "styles": cat["styles"], "styles_unread": cat["styles_unread"],
+                "groups": cat["groups"], "chosen": lv,
+                "matching": self.picker.count_matching(lv["genres"], lv["groups"], lv.get("styles") or []),
                 "ratio": {"top10": self.s.top10_percent, "chart": self.s.chart_percent,
                           "other": self.s.other_percent}}
 
@@ -623,6 +626,11 @@ class Brain:
                     log.warning(self.lib.message)
                 last_quick = time.time()
                 self.voices.tidy()
+            if not self.standby and not self.rescan_requested:
+                # songs scanned before styles were collected: read their comment tags (once, in the background)
+                n = self.lib.read_missing_styles(stop=self.stop)
+                if n:
+                    log.info("styles read for %d songs", n)
             self.stop.wait(20)
 
     rescan_requested = None

@@ -40,6 +40,55 @@ def _replaygain_to_amplify(value: str, target_lufs: float):
     return round(float(m.group()) + (target_lufs + 18.0), 2)
 
 
+def read_comment(path: str) -> str:
+    """The comment tag, whatever the file type ('' if none). Where the styles are kept."""
+    if mutagen is None:
+        return ""
+    try:
+        f = mutagen.File(path)
+    except Exception as e:
+        log.debug("tags unreadable %s: %s", path, e)
+        return ""
+    tags = getattr(f, "tags", None) if f is not None else None
+    if not tags:
+        return ""
+    try:
+        if hasattr(tags, "getall"):                       # ID3 (mp3, aiff, wav)
+            frames = [c for c in tags.getall("COMM") if not str(c.desc).lower().startswith(("itun", "musicmatch"))]
+            frames.sort(key=lambda c: (c.desc not in ("", "ID3v1 Comment"), c.lang != "eng"))
+            for c in frames:
+                text = " ".join(str(t) for t in c.text).strip()
+                if text:
+                    return text
+            return ""
+        for key in ("\xa9cmt", "comment", "COMMENT", "description", "DESCRIPTION", "Description", "WM/Comments"):
+            try:
+                v = tags.get(key) if hasattr(tags, "get") else None
+            except Exception:             # e.g. Vorbis tags refuse key names they can't hold
+                v = None
+            if v:
+                v = v[0] if isinstance(v, (list, tuple)) else v
+                v = str(v).strip()
+                if v:
+                    return v
+    except Exception as e:
+        log.debug("comment unreadable %s: %s", path, e)
+    return ""
+
+
+def styles_from_comment(comment: str) -> str:
+    """'Synth-pop; New Wave' -> 'Synth-pop; New Wave'. Anything that doesn't look like a list of styles
+    (web addresses, long sentences) is left out."""
+    keep = []
+    for part in (comment or "").split(";"):
+        part = re.sub(r"\s+", " ", part).strip()
+        if not part or len(part) > 40 or re.search(r"https?:|www\.|\.com\b", part, re.I):
+            continue
+        if part.lower() not in (p.lower() for p in keep):
+            keep.append(part)
+    return "; ".join(keep)
+
+
 def read_tags(path: str, target_lufs: float):
     artist = title = album = genre = ""
     duration = 0.0
@@ -64,7 +113,8 @@ def read_tags(path: str, target_lufs: float):
         a, t = names.from_filename(path)
         artist = artist or a
         title = title or t
-    return dict(artist=artist, title=title, album=album, genre=genre, duration=duration, gain=gain)
+    return dict(artist=artist, title=title, album=album, genre=genre, duration=duration, gain=gain,
+                styles=styles_from_comment(read_comment(path)))
 
 
 class Library:
@@ -148,15 +198,15 @@ class Library:
             key = names.chart_key(t["artist"], t["title"])
             if old is None:
                 con.execute("""INSERT INTO tracks(path, folder, size, mtime, artist, title, album, genre, duration,
-                               chart_key, gain, added) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
+                               chart_key, gain, added, styles) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                             (path, folder, st.st_size, st.st_mtime, t["artist"], t["title"], t["album"], t["genre"],
-                             t["duration"], key, t["gain"], time.time()))
+                             t["duration"], key, t["gain"], time.time(), t["styles"]))
                 added += 1
             else:
                 con.execute("""UPDATE tracks SET size=?, mtime=?, artist=?, title=?, album=?, genre=?, duration=?,
-                               chart_key=?, gain=? WHERE id=?""",
+                               chart_key=?, gain=?, styles=? WHERE id=?""",
                             (st.st_size, st.st_mtime, t["artist"], t["title"], t["album"], t["genre"], t["duration"],
-                             key, t["gain"], old["id"]))
+                             key, t["gain"], t["styles"], old["id"]))
                 changed += 1
         removed = 0
         for path, r in rows.items():
@@ -164,6 +214,26 @@ class Library:
                 con.execute("DELETE FROM tracks WHERE id = ?", (r["id"],))
                 removed += 1
         return added, changed, removed
+
+    def read_missing_styles(self, stop=None, batch=200) -> int:
+        """Reads the styles of songs scanned before styles were collected. Returns how many it read."""
+        con = connect()
+        done = 0
+        while stop is None or not stop.is_set():
+            rows = con.execute("SELECT id, path FROM tracks WHERE styles IS NULL LIMIT ?", (batch,)).fetchall()
+            if not rows:
+                break
+            for r in rows:
+                if stop is not None and stop.is_set():
+                    return done
+                if not os.path.exists(r["path"]):
+                    return done            # the music folder has probably gone away - try again later
+                styles = styles_from_comment(read_comment(r["path"]))
+                con.execute("UPDATE tracks SET styles = ? WHERE id = ?", (styles, r["id"]))
+                done += 1
+            if done % 1000 < batch:
+                log.info("reading styles from the comment tags: %d songs done", done)
+        return done
 
     # ------------------------------------------------------------------ loudness
 

@@ -12,6 +12,7 @@ log = logging.getLogger("picker")
 
 GROUPS = ("top10", "chart", "other")
 NO_GENRE = "(no genre)"
+NO_STYLE = "(no style)"
 _GENRE_SPLIT = re.compile(r"\s*[;/|,]\s*")
 # Genres whose names contain a separator (Discogs uses these) - kept whole rather than split up
 _WHOLE_GENRES = [(re.compile(r"folk\s*,\s*world\s*,?\s*(?:&|and)\s*country", re.I), "Folk, World & Country"),
@@ -45,26 +46,44 @@ def genre_keys(raw) -> list:
     return out
 
 
+def style_keys(raw) -> list:
+    """Styles are kept in the comment tag, separated by semicolons: 'Synth-pop; New Wave'."""
+    out = []
+    for g in (raw or "").split(";"):
+        k = re.sub(r"[^\w&+']+", " ", g.lower()).strip()
+        if k and k not in out:
+            out.append(k)
+    return out
+
+
 class Picker:
     def __init__(self, settings, rng=random):
         self.s = settings
         self.rng = rng
         # Changed on the fly from the web page: which genres (empty = all) and which groups play.
-        self.live = {"genres": [], "groups": list(GROUPS)}
+        self.live = {"genres": [], "styles": [], "groups": list(GROUPS)}
         self.ignoring_live = False
 
-    def set_live(self, genres, groups):
-        self.live = {"genres": sorted({g for g in genres if g}), "groups": [g for g in GROUPS if g in groups]}
+    def set_live(self, genres, groups, styles=()):
+        self.live = {"genres": sorted({g for g in genres if g}), "styles": sorted({g for g in styles if g}),
+                     "groups": [g for g in GROUPS if g in groups]}
 
     def live_matches(self, row) -> bool:
         """Does a song fit the genres and groups chosen on the web page?"""
         if self.group_of(row) not in self.live["groups"]:
             return False
+        # any of the chosen genres, and any of the chosen styles (nothing chosen = all)
         want = self.live["genres"]
-        if not want:
-            return True
-        keys = genre_keys(row["genre"])
-        return (not keys and NO_GENRE in want) or any(k in want for k in keys)
+        if want:
+            keys = genre_keys(row["genre"])
+            if not ((not keys and NO_GENRE in want) or any(k in want for k in keys)):
+                return False
+        want = self.live.get("styles") or []
+        if want:
+            keys = style_keys(row["styles"])
+            if not ((not keys and NO_STYLE in want) or any(k in want for k in keys)):
+                return False
+        return True
 
     def _christmas_allowed(self) -> bool:
         mode = (self.s.christmas or "december").lower()
@@ -84,7 +103,7 @@ class Picker:
 
     def _tracks(self):
         rows = connect().execute(
-            """SELECT t.id, t.path, t.artist, t.title, t.album, t.genre, t.duration, t.chart_key, t.gain,
+            """SELECT t.id, t.path, t.artist, t.title, t.album, t.genre, t.styles, t.duration, t.chart_key, t.gain,
                       c.country, c.position, c.year
                FROM tracks t LEFT JOIN charts c ON c.key = t.chart_key""").fetchall()
         christmas_ok = self._christmas_allowed()
@@ -158,9 +177,19 @@ class Picker:
     def catalogue(self):
         """For the web page: every genre with how many songs have it, and how many songs are in each group."""
         names_seen, counts = {}, {}
+        snames, scounts, unread = {}, {}, 0
         groups = {g: 0 for g in GROUPS}
         for t in self._tracks():
             groups[self.group_of(t)] += 1
+            if t["styles"] is None:
+                unread += 1
+            else:
+                for raw in [p.strip() for p in t["styles"].split(";") if p.strip()] or [None]:
+                    k = (style_keys(raw) or [NO_STYLE])[0] if raw else NO_STYLE
+                    scounts[k] = scounts.get(k, 0) + 1
+                    if raw:
+                        snames.setdefault(k, {}).setdefault(raw, 0)
+                        snames[k][raw] += 1
             raws = split_genres(t["genre"])
             keys = genre_keys(t["genre"]) or [NO_GENRE]
             for k in keys:
@@ -176,12 +205,17 @@ class Picker:
             name = max(spellings, key=spellings.get) if spellings else "(No genre)"
             genres.append({"key": k, "name": name, "count": n})
         genres.sort(key=lambda g: (-g["count"], g["name"].lower()))
-        return {"genres": genres, "groups": groups}
+        styles = []
+        for k, n in scounts.items():
+            sp = snames.get(k)
+            styles.append({"key": k, "name": max(sp, key=sp.get) if sp else "(No style)", "count": n})
+        styles.sort(key=lambda g: (-g["count"], g["name"].lower()))
+        return {"genres": genres, "styles": styles, "groups": groups, "styles_unread": unread}
 
-    def count_matching(self, genres, groups):
+    def count_matching(self, genres, groups, styles=()):
         saved = self.live
         try:
-            self.set_live(genres, groups)
+            self.set_live(genres, groups, styles)
             return sum(1 for t in self._tracks() if self.live_matches(t))
         finally:
             self.live = saved

@@ -49,5 +49,8 @@ def connect() -> sqlite3.Connection:
         con.execute("PRAGMA journal_mode=WAL")
         con.execute("PRAGMA synchronous=NORMAL")
         con.executescript(SCHEMA)
+        cols = {r[1] for r in con.execute("PRAGMA table_info(tracks)")}
+        if "styles" not in cols:             # added later: the styles from the comment tag (NULL = not read yet)
+            con.execute("ALTER TABLE tracks ADD COLUMN styles TEXT")
         _local.con = con
     return con
