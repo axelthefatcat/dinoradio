@@ -64,6 +64,8 @@ def show_status():
     print(f"  Levelling       {lv['levelled']} of {lv['total']} tracks measured")
     if "shaped" in lv:
         print(f"  Endings         {lv['shaped']} of {lv['total']} tracks measured (fades and sharp endings)")
+    if lv.get("vocals_known") or lv.get("instrumental"):
+        print(f"  Vocal starts    {lv['vocals_known']} songs known ({lv['instrumental']} instrumental)")
     if st.get("mix"):
         print(f"  Mix             {st['mix']}")
     if st.get("presenter"):

@@ -44,6 +44,8 @@ at_least_every = 8                # always says something at least every this ma
 back_announce_chance = 40         # % of links that also say what just played
 station_ident_chance = 20         # % of links that mention the station name
 talk_delay_seconds = 2            # the DJ starts this long after the song begins
+talk_up_intros = true             # if it's known when the singing starts (find-vocal-starts), time the
+                                  # link to finish just before it (otherwise the DJ starts talk_delay_seconds in)
 duck_percent = 25                 # music volume (%) while the DJ talks
 voice_volume = 1.4                # DJ loudness (1.0 = as recorded)
 plan_ahead = 6                    # songs chosen in advance, so the DJ's lines can be voiced in time

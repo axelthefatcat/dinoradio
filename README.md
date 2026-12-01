@@ -37,6 +37,10 @@ browser, VLC, or any internet-radio player.
   the next one starts as the fade drops away, with the old song finishing underneath. A sharp
   ending plays right out and goes straight into the next song. Silence at either end of a file
   is skipped. Songs not measured yet use a normal 4-second crossfade.
+- **Talking up to the vocals.** With an optional one-off job on a Mac or PC, the radio learns when the
+  singing starts in each song. The DJ then times each link to finish just before the vocals, starting
+  during the intro, or over the end of the song before when the intro is short. See
+  [Timing links to the vocals](#timing-links-to-the-vocals).
 - **Christmas songs in December only** (by default), recognised from the genre, style, title or
   album.
 - **Never off air.** If the NAS goes away (a reboot, a network drop), the radio switches to
@@ -225,6 +229,37 @@ after a person (e.g. `en_GB-northern_english_male-medium`) needs `name2` filling
   in their voice and the new one says hello in theirs. If either half isn't voiced yet, that
   handover is skipped.
 - The status page shows who's on air now and who's next.
+
+### Timing links to the vocals
+
+Normally the DJ starts talking 2 seconds into a song (`talk_delay_seconds`), which sometimes means
+talking over the first line of the singing. If the radio knows when the singing starts, it does
+what a radio DJ does instead and **talks up the intro**: the link is timed to finish just before
+the vocals. If the intro is too short for the link, it starts over the end of the song before (up
+to 15 seconds early) and carries on into the intro. Instrumentals, and songs it doesn't know about,
+get the usual 2 seconds.
+
+Working out when the singing starts means separating the vocals from the music, which is far too
+slow for a Pi. So it's a one-off job for a faster computer: `tools/find-vocal-starts.sh`, for a
+Mac (Apple Silicon is quickest; anything that runs Python and PyTorch will do, slowly).
+
+1. Connect the NAS share in Finder so the music folder appears under `/Volumes`.
+2. In Terminal (with this project downloaded):
+
+   ```bash
+   bash tools/find-vocal-starts.sh "/Volumes/music/YourMusicFolder"
+   ```
+
+   Point it at the same folder the radio plays. The first run installs
+   [Demucs](https://github.com/adefossez/demucs) (about 2 GB). For each song it separates the
+   vocals from the first 90 seconds, at a few seconds a song on an Apple Silicon Mac.
+3. It writes `.dinoradio-vocals.tsv` into the music folder as it goes, and the radio reads it in
+   by itself within a few minutes. There's nothing to copy across. It can be stopped with Ctrl+C
+   and run again to carry on; later runs only do new or changed songs.
+
+`dinoradio status` shows how many songs it knows about (**Vocal starts**). The log shows each
+timed link, e.g. *"DJ (timed to the vocals: starts 4.2s before the song)"*. Turn it off with
+`talk_up_intros = false` under `[dj]`.
 
 ### Your own voice
 

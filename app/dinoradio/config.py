@@ -51,6 +51,7 @@ class Settings:
     talk_delay_seconds: float = 2.0
     duck_percent: int = 25
     voice_volume: float = 1.4
+    talk_up_intros: bool = True          # time links to finish just before the singing starts (when known)
     plan_ahead: int = 6                  # songs chosen in advance, so their links can be voiced in time
     prerender: bool = True               # in quiet moments, voice the big hits' introductions ahead of time
     # [sound]
@@ -92,7 +93,7 @@ SECTIONS = {
            "other_chance": "other_chance", "max_in_a_row": "max_in_a_row", "at_least_every": "at_least_every",
            "back_announce_chance": "back_announce_chance", "station_ident_chance": "station_ident_chance",
            "talk_delay_seconds": "talk_delay_seconds", "duck_percent": "duck_percent", "voice_volume": "voice_volume",
-           "plan_ahead": "plan_ahead", "prerender": "prerender"},
+           "plan_ahead": "plan_ahead", "talk_up_intros": "talk_up_intros", "prerender": "prerender"},
     "sound": {"crossfade_seconds": "crossfade_seconds", "smart_endings": "smart_endings", "levelling": "levelling", "target_lufs": "target_lufs"},
     "charts": {"enabled": "charts_enabled", "contact_email": "contact_email"},
     "standby": {"check_seconds": "check_seconds", "folder": "standby_folder", "message_every": "message_every"},

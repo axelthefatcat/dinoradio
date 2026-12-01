@@ -132,7 +132,7 @@ class Picker:
             return cache[2]
         rows = connect().execute(
             """SELECT t.id, t.path, t.artist, t.title, t.album, t.genre, t.styles, t.duration, t.chart_key, t.gain,
-                      t.lead_s, t.mix_s, t.end_s, t.fade,
+                      t.lead_s, t.mix_s, t.end_s, t.fade, t.vocal_s,
                       c.country, c.position, c.year
                FROM tracks t LEFT JOIN charts c ON c.key = t.chart_key""").fetchall()
         christmas_ok = self._christmas_allowed()

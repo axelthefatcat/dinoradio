@@ -15,6 +15,8 @@ import subprocess
 import threading
 import time
 
+from mutagen.mp3 import MP3
+
 from . import backup, config, names, voices, webui
 from .charts import Charts
 from .db import connect
@@ -47,6 +49,7 @@ class Item:
         self.pushed = 0.0
         self.started = None
         self.voice_sent = False
+        self.talk_at = None             # seconds into the song for the DJ to start (None = the usual delay)
 
 
 class Brain:
@@ -63,6 +66,7 @@ class Brain:
         self.voices.filler = self._lines_to_voice_ahead
         self.plan = collections.deque()  # songs chosen in advance: {"row", "talk", "back", "prev_id", "ident"}
         self.plan_lock = threading.RLock()
+        self.vocals_mtime = 0.0
         self._load_live()
         self.silent_for = 0             # songs since the DJ last actually spoke
         self.weather_line = None        # (text, when) - waiting to be voiced / said
@@ -137,12 +141,6 @@ class Brain:
                     del self.items[rid]
             elif item is not newest_started and time.time() - item.started > 60:
                 del self.items[rid]       # finished
-            # the DJ talks a moment after the song starts
-            if item.started and item.voice and not item.voice_sent \
-                    and time.time() - item.started >= self.s.talk_delay_seconds:
-                item.voice_sent = True
-                for clip in item.voice:
-                    self.engine.say(clip)
         pending = [i for i in self.items.values() if i.started is None]
         if not pending and not self.preparing:
             self.preparing = True
@@ -156,8 +154,12 @@ class Brain:
             self.load_failures = 0
         self.history.insert(0, (time.strftime("%H:%M"), item.artist, item.title, item.kind))
         del self.history[20:]
+        when = ""
+        if item.voice and item.talk_at is not None:
+            when = (f" (timed to the vocals: starts {-item.talk_at:.1f}s before the song)" if item.talk_at < 0
+                    else f" (timed to the vocals: starts {item.talk_at:.1f}s in)")
         log.info("on air: %s - %s%s", item.artist, item.title,
-                 f'  [DJ: "{item.script}"]' if item.voice and item.kind == "song" else ("  [DJ]" if item.voice else ""))
+                 f'  [DJ{when}: "{item.script}"]' if item.voice and item.kind == "song" else ("  [DJ]" if item.voice else ""))
 
     def _keep_running(self, job):
         """Runs a background job, and starts it again if it ever stops with an error."""
@@ -183,8 +185,10 @@ class Brain:
             shape = None
             if item.row is not None and (item.row.get("end_s") or 0) > 0:
                 shape = (item.row["lead_s"], item.row["mix_s"], item.row["end_s"], item.row["fade"])
+            at = item.talk_at if item.talk_at is not None else self.s.talk_delay_seconds
             rid = self.engine.push(item.path, gain_db=gain, tag=item.tag, title=item.title, artist=item.artist,
-                                   shape=shape)
+                                   shape=shape, link=item.voice, link_at=at)
+            item.voice_sent = True       # the engine starts the link at the right moment
             item.rid = rid
             item.pushed = time.time()
             self.items[rid] = item
@@ -373,8 +377,27 @@ class Brain:
         entry["p"] = self.dj.presenter_at(entry["start"]) if self.dj.available else 0
         clips, words = self._link(entry)
         self._plan_songs()
-        return Item("song", row["path"], row=row, voice=clips, title=row["title"], artist=row["artist"],
+        item = Item("song", row["path"], row=row, voice=clips, title=row["title"], artist=row["artist"],
                     script=" ".join(words))
+        item.talk_at = self._talk_time(row, clips)
+        return item
+
+    def _talk_time(self, row, clips):
+        """When to start the link so it finishes just before the singing starts - None for the usual time."""
+        vocal = row.get("vocal_s")
+        if not clips or not self.s.talk_up_intros or vocal is None or vocal < 0:
+            return None
+        if self.s.smart_endings and (row.get("end_s") or 0) > 0:
+            vocal -= row.get("lead_s") or 0          # the silence before the music is skipped
+        try:
+            length = sum(MP3(c).info.length for c in clips) + 0.15 * len(clips)
+        except Exception:
+            return None
+        start = vocal - length - 0.8                 # finish a moment before the vocals, as the music comes back up
+        if start < -15:
+            return None                              # far too long a link for this intro - talk as usual
+        # a short intro: start over the end of the song before (as a DJ would), up to 15 seconds early
+        return round(min(start, 30.0), 1)
 
     def _link(self, entry):
         """What the DJ says over this song: only lines whose voice clips are ready.
@@ -646,6 +669,11 @@ class Brain:
                 if n:
                     self.picker.invalidate()
                     log.info("styles read for %d songs", n)
+                # when the singing starts, from find-vocal-starts (run on a Mac or PC)
+                self.vocals_mtime, n = self.lib.import_vocal_starts(self.vocals_mtime)
+                if n:
+                    self.picker.invalidate()
+                    log.info("vocal starts read for %d songs", n)
             self.stop.wait(20)
 
     rescan_requested = None
@@ -715,7 +743,7 @@ class Brain:
             "next": item_info(pending[0]) if pending else None,
             "nas": self.nas_message,
             "library": self.lib.message,
-            "levelling": self.lib.counts(),
+            "levelling": {**self.lib.counts(), **self.lib.vocal_counts()},
             "charts": {**self.charts.counts(), "message": self.charts.message},
             "dj": ("on - " + self.voices.status()) if self.dj.available else
                   ("off" if not self.s.dj_enabled else "voice not installed"),

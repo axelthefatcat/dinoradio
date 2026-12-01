@@ -45,6 +45,9 @@ class Track:
             self.end_at = int(max(0.5, end - self.start_s + 0.1) * RATE)
             self.fade = bool(fade)
         self.pos = 0                              # frames played so far
+        self.link = []                            # the DJ's clips for this song, and when to start them:
+        self.link_at = 0.0                        # seconds into the song (negative = over the end of the one before)
+        self.link_sent = False
         self.id = None
         self.max_frames = int(read_ahead_s * RATE)
         self.chunks = collections.deque()
@@ -163,8 +166,10 @@ class Engine:
 
     # ------------------------------------------------------------------ control (from the brain)
 
-    def push(self, path, gain_db=0.0, tag="", title="", artist="", shape=None):
+    def push(self, path, gain_db=0.0, tag="", title="", artist="", shape=None, link=(), link_at=0.0):
         t = Track(path, gain_db, tag, title, artist, shape=shape if self.s.smart_endings else None)
+        t.link = [Track(c, read_ahead_s=120) for c in link]      # decoded ready, so they start on time
+        t.link_at = link_at
         with self.lock:
             t.id = next(self.ids)
             self.queue.append(t)
@@ -190,9 +195,17 @@ class Engine:
     def flush_and_skip(self):
         with self.lock:
             for t in self.queue:
-                t.stop()
+                self._drop(t)
             self.queue.clear()
         self.skip()
+
+    def position(self, tag):
+        """How far into the song with this tag the music has got (seconds), or None if it isn't playing."""
+        with self.lock:
+            for t in (self.current, self.incoming):
+                if t is not None and t.tag == tag:
+                    return t.pos / RATE
+        return None
 
     def remaining(self):
         t = self.current
@@ -276,13 +289,19 @@ class Engine:
         t.id = next(self.ids)
         return t
 
+    def _drop(self, t):
+        t.stop()
+        if not t.link_sent:
+            for c in t.link:
+                c.stop()
+
     def _next_track(self):
         """The next playable Track from the queue (skipping any that failed), else a standby track."""
         with self.lock:
             while self.queue:
                 t = self.queue[0]
                 if t.failed:
-                    self.queue.popleft()
+                    self._drop(self.queue.popleft())
                     log.warning("skipping unplayable %s", t.path)
                     continue
                 if t.produced == 0 and not t.eof:
@@ -290,6 +309,30 @@ class Engine:
                     return None
                 return self.queue.popleft()
         return "standby"
+
+    def _frames_to_next(self, cur):
+        """Roughly how long until the next song starts (frames), if it's known yet."""
+        if cur.end_at is not None:
+            return (cur.mix_at if cur.fade else cur.end_at - int(0.15 * RATE)) - cur.pos
+        left = cur.ending                                  # known once the song has been fully read
+        return None if left is None else left - self.xfade
+
+    def _links_due(self):
+        """Starts the DJ's links at the right moment - including a link that begins over the end of the
+        song before, so it can finish just before the singing in the next one."""
+        for t in (self.current, self.incoming):
+            if t is not None and t.link and not t.link_sent and t.pos >= max(0.0, t.link_at) * RATE:
+                self._send_link(t)
+        if self.queue and self.current is not None and self.incoming is None and self.skip_left is None:
+            nxt = self.queue[0]
+            if nxt.link and not nxt.link_sent and nxt.link_at < 0 and not nxt.failed and nxt.produced > 0:
+                until = self._frames_to_next(self.current)
+                if until is not None and until <= -nxt.link_at * RATE:
+                    self._send_link(nxt)
+
+    def _send_link(self, t):
+        t.link_sent = True
+        self.voices.extend(t.link)
 
     def _mix_point(self, cur):
         """If it's time to bring in the next song: (frames for the old one to fade away, frames for the new one
@@ -402,6 +445,7 @@ class Engine:
                     self.skip_left = None
 
             # The DJ, with the music dipped underneath
+            self._links_due()
             if self.voice is None and self.voices:
                 self.voice = self.voices.popleft()
             target = self.duck_level if self.voice is not None else 1.0

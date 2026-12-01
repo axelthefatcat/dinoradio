@@ -4,6 +4,7 @@ import os
 import re
 import subprocess
 import time
+import unicodedata
 
 from . import names
 from .db import connect
@@ -268,6 +269,44 @@ class Library:
             if done % 1000 < batch:
                 log.info("reading styles from the comment tags: %d songs done", done)
         return done
+
+    VOCALS_FILE = ".dinoradio-vocals.tsv"     # written into the music folder by find-vocal-starts (on a Mac/PC)
+
+    def import_vocal_starts(self, last_mtime=0.0):
+        """Reads when the singing starts in each song, from the file find-vocal-starts writes into the music
+        folder. Returns (new mtime, songs updated); does nothing if the file hasn't changed."""
+        path = os.path.join(self.root, self.VOCALS_FILE)
+        try:
+            mtime = os.path.getmtime(path)
+        except OSError:
+            return last_mtime, 0
+        if mtime <= last_mtime:
+            return last_mtime, 0
+        found = {}
+        with open(path, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                parts = line.rstrip("\n").split("\t")
+                if len(parts) < 2 or parts[0].startswith("#"):
+                    continue
+                try:
+                    found[unicodedata.normalize("NFC", parts[0])] = float(parts[1]) if parts[1] else -1.0
+                except ValueError:
+                    continue
+        con = connect()
+        root = self.root.rstrip("/") + "/"
+        n = 0
+        for row in con.execute("SELECT id, path, vocal_s FROM tracks").fetchall():
+            if not row["path"].startswith(root):
+                continue
+            v = found.get(unicodedata.normalize("NFC", row["path"][len(root):]))
+            if v is not None and v != row["vocal_s"]:
+                con.execute("UPDATE tracks SET vocal_s = ? WHERE id = ?", (v, row["id"]))
+                n += 1
+        return mtime, n
+
+    def vocal_counts(self):
+        r = connect().execute("SELECT SUM(vocal_s >= 0), SUM(vocal_s < 0) FROM tracks").fetchone()
+        return {"vocals_known": r[0] or 0, "instrumental": r[1] or 0}
 
     # ------------------------------------------------------------------ loudness
 
