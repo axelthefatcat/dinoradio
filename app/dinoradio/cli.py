@@ -62,6 +62,8 @@ def show_status():
     print(f"  Chart positions {ch['checked']} of {ch['songs']} songs looked up - {ch['top10']} top 10 hits, "
           f"{ch['hits']} chart hits ({ch['message']})")
     print(f"  Levelling       {lv['levelled']} of {lv['total']} tracks measured")
+    if "shaped" in lv:
+        print(f"  Endings         {lv['shaped']} of {lv['total']} tracks measured (fades and sharp endings)")
     if st.get("mix"):
         print(f"  Mix             {st['mix']}")
     if st.get("presenter"):

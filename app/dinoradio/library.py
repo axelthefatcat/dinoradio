@@ -40,6 +40,40 @@ def _replaygain_to_amplify(value: str, target_lufs: float):
     return round(float(m.group()) + (target_lufs + 18.0), 2)
 
 
+_FRAME = re.compile(r"\bt:\s*([\d.]+)\s+TARGET:\S+\s+LUFS\s+M:\s*(-?[\d.]+)")
+
+
+def song_shape(ffmpeg_log: str, loudness: float, fade_drop_db: float = 12.0):
+    """From ffmpeg's loudness readings (every 0.1 s, over the last 0.4 s), where the sound starts, where the
+    next song should come in, where the sound ends, and whether it fades out:
+    (lead_s, mix_s, end_s, fade) - or None if it can't tell."""
+    frames = [(float(t), float(m)) for t, m in _FRAME.findall(ffmpeg_log)]
+    if len(frames) < 50 or loudness < -60:
+        return None
+    on = [t for t, m in frames if m > loudness - 30]                 # anything that isn't near-silence
+    if not on:
+        return None
+    # each reading covers the 0.4 s before it, so the sound really starts a little before the first loud
+    # reading, and stops a little before the last one
+    lead = max(0.0, on[0] - 0.5)
+    end = max(lead + 1.0, on[-1] - 0.3)
+    full = [t for t, m in frames if m >= loudness - 6 and t <= end]  # still going at full strength
+    last_full = full[-1] if full else end
+    tail = end - last_full
+    fade = 0
+    mix = end
+    if tail >= 4:
+        # A long, quiet tail. A fade-out comes down gradually; a song that just has a quiet ending doesn't
+        # drop below the fade level until near the end - either way, bring the next song in once it's
+        # dropped well below the song's usual level, but never more than 20 seconds early.
+        below = loudness - fade_drop_db
+        last_above = max((t for t, m in frames if m >= below and t <= end), default=last_full)
+        if end - last_above >= 2:
+            fade = 1
+            mix = max(last_above - 0.2, end - 20)
+    return round(lead, 2), round(mix, 2), round(end, 2), fade
+
+
 def read_comment(path: str) -> str:
     """The comment tag, whatever the file type ('' if none). Where the styles are kept."""
     if mutagen is None:
@@ -243,11 +277,16 @@ class Library:
         so it isn't tried again and again. If the music folder itself has gone, nothing is marked."""
         try:
             # tags in odd encodings appear in ffmpeg's output, so never fail on decoding it
+            # framelog=verbose also gives the loudness every 0.1 s - the shape of the song, for free
             out = subprocess.run(
-                ["nice", "-n", "19", "ffmpeg", "-hide_banner", "-nostats", "-v", "info", "-i", path,
-                 "-vn", "-af", "ebur128=framelog=quiet", "-f", "null", "-"],
+                ["nice", "-n", "19", "ffmpeg", "-hide_banner", "-nostats", "-v", "verbose", "-i", path,
+                 "-vn", "-af", "ebur128=framelog=verbose", "-f", "null", "-"],
                 capture_output=True, timeout=timeout).stderr.decode("utf-8", "replace")
             m = re.findall(r"I:\s*(-?\d+(?:\.\d+)?)\s*LUFS", out)
+            shape = song_shape(out, float(m[-1])) if m else None
+            if shape:
+                connect().execute("UPDATE tracks SET lead_s = ?, mix_s = ?, end_s = ?, fade = ? WHERE id = ?",
+                                  (*shape, track_id))
             if m:
                 gain = max(-15.0, min(12.0, round(self.s.target_lufs - float(m[-1]), 2)))
             elif not os.path.isdir(self.root):
@@ -261,13 +300,17 @@ class Library:
         except OSError as e:
             log.debug("loudness not measured for %s: %s", path, e)
             return None
-        connect().execute("UPDATE tracks SET gain = ? WHERE id = ?", (gain, track_id))
+        con = connect()
+        con.execute("UPDATE tracks SET gain = ? WHERE id = ?", (gain, track_id))
+        # a song whose shape couldn't be worked out is marked so it isn't tried again (it plays the usual way)
+        con.execute("UPDATE tracks SET end_s = -1 WHERE id = ? AND end_s IS NULL", (track_id,))
         return gain
 
     def next_unmeasured(self):
         return connect().execute(
-            """SELECT id, path FROM tracks WHERE gain IS NULL AND (duration = 0 OR duration BETWEEN ? AND ?)
-               ORDER BY random() LIMIT 1""", (self.s.min_seconds, self.s.max_seconds)).fetchone()
+            """SELECT id, path FROM tracks WHERE (gain IS NULL OR end_s IS NULL)
+               AND (duration = 0 OR duration BETWEEN ? AND ?)
+               ORDER BY gain IS NOT NULL, random() LIMIT 1""", (self.s.min_seconds, self.s.max_seconds)).fetchone()
 
     def counts(self) -> dict:
         con = connect()
@@ -275,4 +318,5 @@ class Library:
         args = (self.s.min_seconds, self.s.max_seconds)
         total = con.execute(f"SELECT COUNT(*) FROM tracks WHERE {playable}", args).fetchone()[0]
         levelled = con.execute(f"SELECT COUNT(*) FROM tracks WHERE gain IS NOT NULL AND {playable}", args).fetchone()[0]
-        return dict(total=total, levelled=levelled)
+        shaped = con.execute(f"SELECT COUNT(*) FROM tracks WHERE end_s IS NOT NULL AND {playable}", args).fetchone()[0]
+        return dict(total=total, levelled=levelled, shaped=shaped)

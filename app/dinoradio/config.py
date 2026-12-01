@@ -55,6 +55,7 @@ class Settings:
     prerender: bool = True               # in quiet moments, voice the big hits' introductions ahead of time
     # [sound]
     crossfade_seconds: float = 4.0
+    smart_endings: bool = True            # start the next song on a fade, play sharp endings out, skip silence
     levelling: bool = True
     target_lufs: float = -16.0
     # [charts]
@@ -92,7 +93,7 @@ SECTIONS = {
            "back_announce_chance": "back_announce_chance", "station_ident_chance": "station_ident_chance",
            "talk_delay_seconds": "talk_delay_seconds", "duck_percent": "duck_percent", "voice_volume": "voice_volume",
            "plan_ahead": "plan_ahead", "prerender": "prerender"},
-    "sound": {"crossfade_seconds": "crossfade_seconds", "levelling": "levelling", "target_lufs": "target_lufs"},
+    "sound": {"crossfade_seconds": "crossfade_seconds", "smart_endings": "smart_endings", "levelling": "levelling", "target_lufs": "target_lufs"},
     "charts": {"enabled": "charts_enabled", "contact_email": "contact_email"},
     "standby": {"check_seconds": "check_seconds", "folder": "standby_folder", "message_every": "message_every"},
     "backup": {"folder": "backup_folder", "hour": "backup_hour", "keep": "backup_keep"},

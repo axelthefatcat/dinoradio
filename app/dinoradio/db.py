@@ -52,5 +52,11 @@ def connect() -> sqlite3.Connection:
         cols = {r[1] for r in con.execute("PRAGMA table_info(tracks)")}
         if "styles" not in cols:             # added later: the styles from the comment tag (NULL = not read yet)
             con.execute("ALTER TABLE tracks ADD COLUMN styles TEXT")
+        # added later: the shape of each song, from the loudness measurement (NULL = not measured yet)
+        for col in ("lead_s", "mix_s", "end_s"):          # where the sound starts, where to bring in the next
+            if col not in cols:                            # song, and where the sound ends (all in seconds)
+                con.execute(f"ALTER TABLE tracks ADD COLUMN {col} REAL")
+        if "fade" not in cols:                             # 1 = fades out, 0 = ends sharply
+            con.execute("ALTER TABLE tracks ADD COLUMN fade INTEGER")
         _local.con = con
     return con

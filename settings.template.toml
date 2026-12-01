@@ -50,7 +50,9 @@ plan_ahead = 6                    # songs chosen in advance, so the DJ's lines c
 prerender = true                  # in quiet moments, voice the big hits' introductions ahead of time
 
 [sound]
-crossfade_seconds = 4             # songs blend into each other over this many seconds
+crossfade_seconds = 4             # songs not measured yet blend into each other over this many seconds
+smart_endings = true              # measured songs: on a fade-out the next song starts as it fades, a sharp
+                                  # ending plays right out, and silence at either end is skipped
 levelling = true                  # evens out the volume between loud and quiet recordings
 target_lufs = -16                 # the loudness it levels to
 

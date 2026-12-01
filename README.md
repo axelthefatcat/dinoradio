@@ -33,6 +33,10 @@ browser, VLC, or any internet-radio player.
 - **The weather, once an hour.** At a random time each hour (7am–10pm by default) the DJ reads
   the weather for your town: what it's doing, the temperature, the wind, and whether rain's on
   the way. It comes from [Open-Meteo](https://open-meteo.com), with no account needed.
+- **Smart endings.** Each song's shape is measured along with its volume. When a song fades out,
+  the next one starts as the fade drops away, with the old song finishing underneath. A sharp
+  ending plays right out and goes straight into the next song. Silence at either end of a file
+  is skipped. Songs not measured yet use a normal 4-second crossfade.
 - **Christmas songs in December only** (by default), recognised from the genre, style, title or
   album.
 - **Never off air.** If the NAS goes away (a reboot, a network drop), the radio switches to

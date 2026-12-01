@@ -417,7 +417,8 @@ async function refresh() {
     const c = s.charts, l = s.levelling;
     $("charts").textContent = c.checked + " of " + c.songs + " songs · " + c.top10 + " top 10 · " + c.hits + " hits — " + c.message;
     $("chartsBar").style.width = (c.songs ? 100 * c.checked / c.songs : 0) + "%";
-    $("levelling").textContent = l.levelled + " of " + l.total + " tracks";
+    $("levelling").textContent = l.levelled + " of " + l.total + " tracks" +
+      (l.shaped != null && l.shaped < l.total ? " (endings: " + l.shaped + ")" : "");
     $("levelBar").style.width = (l.total ? 100 * l.levelled / l.total : 0) + "%";
     $("dj").textContent = s.dj;
     $("presenter").textContent = s.presenter || "—";

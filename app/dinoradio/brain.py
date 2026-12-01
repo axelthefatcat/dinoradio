@@ -180,7 +180,11 @@ class Brain:
             item.tag = f"{os.getpid()}-{next(self.counter)}"
             gain = item.row["gain"] if item.row is not None and item.row["gain"] is not None \
                 and self.s.levelling else 0.0
-            rid = self.engine.push(item.path, gain_db=gain, tag=item.tag, title=item.title, artist=item.artist)
+            shape = None
+            if item.row is not None and (item.row.get("end_s") or 0) > 0:
+                shape = (item.row["lead_s"], item.row["mix_s"], item.row["end_s"], item.row["fade"])
+            rid = self.engine.push(item.path, gain_db=gain, tag=item.tag, title=item.title, artist=item.artist,
+                                   shape=shape)
             item.rid = rid
             item.pushed = time.time()
             self.items[rid] = item
@@ -360,8 +364,11 @@ class Brain:
             entry = self.plan.popleft()
         row = entry["row"]
         # Measure its loudness now if there's time (a song is playing); otherwise it plays unlevelled this once
-        if row["gain"] is None and self.s.levelling and not self.standby and self.now is not None:
+        if (row["gain"] is None or row["end_s"] is None) and not self.standby and self.now is not None:
             row["gain"] = self.lib.measure(row["id"], row["path"], timeout=120)
+            got = connect().execute("SELECT lead_s, mix_s, end_s, fade FROM tracks WHERE id = ?", (row["id"],)).fetchone()
+            if got:
+                row.update(dict(got))
         entry["start"] = self._next_start()
         entry["p"] = self.dj.presenter_at(entry["start"]) if self.dj.available else 0
         clips, words = self._link(entry)

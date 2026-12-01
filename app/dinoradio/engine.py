@@ -31,8 +31,20 @@ AUDIO_EXT = (".mp3", ".flac", ".m4a", ".ogg", ".opus", ".wav", ".aac", ".wma")
 class Track:
     """One song (or DJ clip), decoded to 16-bit stereo PCM on a background thread."""
 
-    def __init__(self, path, gain_db=0.0, tag="", title="", artist="", read_ahead_s=20):
+    def __init__(self, path, gain_db=0.0, tag="", title="", artist="", read_ahead_s=20, shape=None):
         self.path, self.gain_db, self.tag, self.title, self.artist = path, gain_db or 0.0, tag, title, artist
+        # The song's shape, if it's been measured: (lead_s, mix_s, end_s, fade) - start where the sound
+        # starts, bring the next song in at mix_s, stop where the sound ends.
+        self.start_s = 0.0
+        self.mix_at = self.end_at = None          # frames from where playing started
+        self.fade = False
+        if shape and shape[2] is not None and shape[2] > 0 and shape[1] is not None:
+            lead, mix, end, fade = shape
+            self.start_s = max(0.0, lead or 0.0)
+            self.mix_at = int(max(0.0, mix - self.start_s) * RATE)
+            self.end_at = int(max(0.5, end - self.start_s + 0.1) * RATE)
+            self.fade = bool(fade)
+        self.pos = 0                              # frames played so far
         self.id = None
         self.max_frames = int(read_ahead_s * RATE)
         self.chunks = collections.deque()
@@ -51,7 +63,8 @@ class Track:
         af = f"volume={self.gain_db:.2f}dB" if self.gain_db else "anull"
         try:
             self.proc = subprocess.Popen(
-                ["ffmpeg", "-nostdin", "-hide_banner", "-v", "error", "-i", self.path, "-vn", "-af", af,
+                ["ffmpeg", "-nostdin", "-hide_banner", "-v", "error",
+                 *(["-ss", f"{self.start_s:.2f}"] if self.start_s > 0.05 else []), "-i", self.path, "-vn", "-af", af,
                  "-f", "s16le", "-ar", str(RATE), "-ac", "2", "pipe:1"],
                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
             leftover = b""
@@ -96,6 +109,7 @@ class Track:
                 got += take
                 self.buffered -= take
             self.cond.notify_all()
+        self.pos += n
         if got < n and not self.eof:
             self.dry_since = self.dry_since or time.monotonic()
         elif got:
@@ -104,7 +118,7 @@ class Track:
 
     @property
     def finished(self):
-        return self.eof and self.buffered == 0
+        return (self.eof and self.buffered == 0) or (self.end_at is not None and self.pos >= self.end_at)
 
     @property
     def ending(self):
@@ -128,7 +142,8 @@ class Engine:
         self.queue = collections.deque()      # Tracks waiting
         self.current = None
         self.incoming = None                  # the next Track, while crossfading
-        self.xf_total = 0
+        self.xf_total = 0                     # frames the outgoing song takes to fade away
+        self.xf_in = 0                        # frames the incoming song takes to come up to full volume
         self.xf_pos = 0
         self.skip_left = None                 # frames left of a skip fade-out
         self.voices = collections.deque()
@@ -148,8 +163,8 @@ class Engine:
 
     # ------------------------------------------------------------------ control (from the brain)
 
-    def push(self, path, gain_db=0.0, tag="", title="", artist=""):
-        t = Track(path, gain_db, tag, title, artist)
+    def push(self, path, gain_db=0.0, tag="", title="", artist="", shape=None):
+        t = Track(path, gain_db, tag, title, artist, shape=shape if self.s.smart_endings else None)
         with self.lock:
             t.id = next(self.ids)
             self.queue.append(t)
@@ -276,6 +291,27 @@ class Engine:
                 return self.queue.popleft()
         return "standby"
 
+    def _mix_point(self, cur):
+        """If it's time to bring in the next song: (frames for the old one to fade away, frames for the new one
+        to come up), else None."""
+        if cur.end_at is not None:
+            if cur.fade:
+                # A fade-out: the next song starts once the fade has dropped well down, comes up within a
+                # second and a half, and the old one finishes its fade underneath
+                if cur.pos >= cur.mix_at:
+                    out = max(1, min(cur.end_at - cur.pos, 10 * RATE))
+                    return out, min(out, int(1.5 * RATE))
+                return None
+            # A sharp ending: let it finish, then go straight into the next song
+            left = cur.end_at - cur.pos
+            if left <= int(0.15 * RATE):
+                return max(left, 1), max(left, 1)
+            return None
+        left = cur.ending                                  # not measured yet: the usual crossfade
+        if left is not None and left <= max(self.xfade, 1):
+            return max(left, 1), max(left, 1)
+        return None
+
     def _start(self, track):
         self.on_air_tag = track.tag
         self._metadata(track)
@@ -328,14 +364,14 @@ class Engine:
             if cur is not None:
                 # Begin the crossfade into the next song as the current one nears its end
                 if self.incoming is None and self.skip_left is None:
-                    left = cur.ending
-                    if left is not None and left <= max(self.xfade, 1):
+                    when = self._mix_point(cur)
+                    if when is not None:
                         nxt = self._next_track()
                         if nxt == "standby":
                             nxt = None          # nothing queued yet - the brain will add something
                         if nxt is not None:
                             self.incoming = nxt
-                            self.xf_total = max(left, 1)
+                            self.xf_total, self.xf_in = when
                             self.xf_pos = 0
                             self._start(nxt)
                 a = cur.read(n)
@@ -344,10 +380,13 @@ class Engine:
                     a *= ramp[:, None]
                     self.skip_left -= n
                 if self.incoming is not None:
-                    pos = (self.xf_pos + np.arange(n)) / self.xf_total
-                    g_in = np.clip(pos, 0, 1).astype(np.float32)
-                    g_out = np.sqrt(1 - g_in)
-                    g_in = np.sqrt(g_in)
+                    i = self.xf_pos + np.arange(n)
+                    if self.xf_in == self.xf_total:              # the usual even crossfade
+                        x = np.clip(i / self.xf_total, 0, 1).astype(np.float32)
+                        g_out, g_in = np.sqrt(1 - x), np.sqrt(x)
+                    else:                                         # next song comes up quickly; the old one
+                        g_in = np.sqrt(np.clip(i / self.xf_in, 0, 1)).astype(np.float32)   # carries on fading
+                        g_out = np.sqrt(np.clip(1 - i / self.xf_total, 0, 1)).astype(np.float32)
                     music = a * g_out[:, None] + self.incoming.read(n) * g_in[:, None]
                     self.xf_pos += n
                 else:
