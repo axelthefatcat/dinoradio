@@ -21,7 +21,7 @@ from .db import connect
 from .dj import DJ
 from .engine import Engine
 from .library import Library
-from .picker import Picker, _CHRISTMAS
+from .picker import GROUPS as PICKER_GROUPS, Picker, _CHRISTMAS
 from .weather import Weather
 
 log = logging.getLogger("brain")
@@ -61,7 +61,9 @@ class Brain:
         self.last_presenter = None      # who presented the last song (for handovers)
         self.reminded = set()           # (end of turn, minutes) reminders already given
         self.voices.filler = self._lines_to_voice_ahead
-        self.plan = collections.deque()  # songs chosen in advance: {"row", "talk", "back", "ident"}
+        self.plan = collections.deque()  # songs chosen in advance: {"row", "talk", "back", "prev_id", "ident"}
+        self.plan_lock = threading.RLock()
+        self._load_live()
         self.silent_for = 0             # songs since the DJ last actually spoke
         self.weather_line = None        # (text, when) - waiting to be voiced / said
         self.say_at = 0
@@ -191,6 +193,69 @@ class Brain:
         finally:
             self.preparing = False
 
+    # ================================================================== changing the mix from the web page
+
+    LIVE_FILE = os.path.join(config.DATA_DIR, "live.json")
+
+    def _load_live(self):
+        try:
+            with open(self.LIVE_FILE) as f:
+                d = json.load(f)
+            self.picker.set_live(d.get("genres") or [], d.get("groups") or list(PICKER_GROUPS))
+            if d.get("genres") or len(self.picker.live["groups"]) < 3:
+                log.info("mix from the web page: %s", self._live_text())
+        except (OSError, ValueError):
+            pass
+
+    def _live_text(self):
+        lv = self.picker.live
+        names = {"top10": "top 10 hits", "chart": "other chart hits", "other": "album tracks"}
+        groups = "everything" if len(lv["groups"]) == 3 else " + ".join(names[g] for g in lv["groups"])
+        genres = "all genres" if not lv["genres"] else ", ".join(lv["genres"])
+        return f"{groups}, {genres}"
+
+    def set_live(self, genres, groups):
+        """New genres / mix from the web page. What's playing and the song already queued after it carry on
+        as they are; planned songs that no longer fit are swapped for ones that do."""
+        groups = [g for g in PICKER_GROUPS if g in (groups or [])]
+        genres = sorted({str(g).strip().lower() for g in (genres or []) if str(g).strip()})
+        if not groups:
+            return False, "Choose at least one of top 10 hits, other chart hits or album tracks."
+        n = self.picker.count_matching(genres, groups)
+        if n == 0:
+            return False, "No songs in the library fit that - nothing changed."
+        with self.plan_lock:
+            self.picker.set_live(genres, groups)
+            tmp = self.LIVE_FILE + ".part"
+            with open(tmp, "w") as f:
+                json.dump(self.picker.live, f)
+            os.replace(tmp, self.LIVE_FILE)
+            before = len(self.plan)
+            self.plan = collections.deque(e for e in self.plan if self.picker.live_matches(e["row"]))
+            dropped = before - len(self.plan)
+            # a "that was..." line must be about the song that really comes before
+            prev = self._queued_row()
+            for e in self.plan:
+                if e["back"] and (prev is None or e["prev_id"] != prev["id"]):
+                    e["back"] = self.dj.back_announce(prev) if prev is not None else None
+                    e["prev_id"] = prev["id"] if prev is not None else None
+                prev = e["row"]
+            self._plan_songs_locked()
+        log.info("mix changed: %s (%d songs fit; %d planned song%s swapped)", self._live_text(), n,
+                 dropped, "" if dropped == 1 else "s")
+        msg = f"{n:,} songs fit. The song playing and the next one carry on; the new mix starts after that."
+        if n < 40:
+            msg += " That's only a few songs, so repeats will come round sooner than usual."
+        return True, msg
+
+    def live_info(self):
+        cat = self.picker.catalogue()
+        lv = self.picker.live
+        return {"genres": cat["genres"], "groups": cat["groups"], "chosen": lv,
+                "matching": self.picker.count_matching(lv["genres"], lv["groups"]),
+                "ratio": {"top10": self.s.top10_percent, "chart": self.s.chart_percent,
+                          "other": self.s.other_percent}}
+
     def _voice(self, p):
         return self.dj.presenters[p].voice if p < len(self.dj.presenters) else None
 
@@ -205,7 +270,18 @@ class Brain:
                 t += ((i.row["duration"] if i.row is not None else None) or 210) - self.s.crossfade_seconds
         return t
 
+    def _queued_row(self):
+        """The last song already on its way to air (queued, else playing) - what the first planned song follows."""
+        queued = [i for i in self.items.values() if i.row is not None and i.kind == "song"]
+        if queued:
+            return max(queued, key=lambda i: i.pushed or 0).row
+        return self.now.row if self.now is not None and self.now.kind == "song" else None
+
     def _plan_songs(self):
+        with self.plan_lock:
+            self._plan_songs_locked()
+
+    def _plan_songs_locked(self):
         """Keeps the next few songs chosen in advance, and asks for their DJ lines to be voiced -
         the nearest first, in the voice of whoever will be presenting when each one plays."""
         while len(self.plan) < max(1, self.s.plan_ahead):
@@ -215,15 +291,21 @@ class Brain:
                                    exclude_keys={r["chart_key"] for r in taken})
             if row is None:
                 break
+            if self.picker.ignoring_live and (self.plan or self._queued_row() is not None):
+                # everything that fits the chosen mix is already planned - plan fewer songs rather than
+                # step outside the mix (only if there's nothing else at all does anything else play)
+                break
+            if self.picker.ignoring_live:
+                log.warning("nothing that fits the chosen mix is free to play - playing something else for now")
             row = dict(row)
-            prev = self.plan[-1]["row"] if self.plan else (
-                self.now.row if self.now is not None and self.now.kind == "song" else None)
-            entry = {"row": row, "talk": False, "back": None, "ident": None}
+            prev = self.plan[-1]["row"] if self.plan else self._queued_row()
+            entry = {"row": row, "talk": False, "back": None, "prev_id": None, "ident": None}
             if self.dj.available:
                 entry["talk"] = self.dj.should_talk(Picker.group_of(row))
                 self.dj.note(entry["talk"])
                 if entry["talk"] and prev is not None and random.random() * 100 < self.s.back_announce_chance:
                     entry["back"] = self.dj.back_announce(prev)
+                    entry["prev_id"] = prev["id"]
                 if entry["talk"] and random.random() * 100 < self.s.station_ident_chance:
                     entry["ident"] = random.randrange(100)       # which ident: chosen once the presenter is known
             self.plan.append(entry)
@@ -263,7 +345,10 @@ class Brain:
         if not self.plan:
             self.nas_message = "No music in the library yet"
             return None
-        entry = self.plan.popleft()
+        with self.plan_lock:
+            if not self.plan:
+                return None
+            entry = self.plan.popleft()
         row = entry["row"]
         # Measure its loudness now if there's time (a song is playing); otherwise it plays unlevelled this once
         if row["gain"] is None and self.s.levelling and not self.standby and self.now is not None:
@@ -612,6 +697,7 @@ class Brain:
             "dj": ("on - " + self.voices.status()) if self.dj.available else
                   ("off" if not self.s.dj_enabled else "voice not installed"),
             "presenter": self._presenter_text() if self.dj.available else None,
+            "mix": self._live_text(),
             "voiced_ahead": self._ahead_text() if self.dj.available else None,
             "coming_up": [self._coming(p) for p in list(self.plan)],
             "standby_tracks": len(config.standby_tracks(self.s)),

@@ -63,8 +63,25 @@ def serve(brain, port: int):
             elif url.path == "/api/log":
                 after = int((parse_qs(url.query).get("after") or ["0"])[0] or 0)
                 self._send(json.dumps(LOG.since(after)), "application/json")
+            elif url.path == "/api/live":
+                self._send(json.dumps(brain.live_info()), "application/json")
             else:
                 self._send("Not found", "text/plain", 404)
+
+        def do_POST(self):
+            url = urlparse(self.path)
+            if url.path != "/api/live":
+                return self._send("Not found", "text/plain", 404)
+            try:
+                n = int(self.headers.get("Content-Length") or 0)
+                if n > 100_000:
+                    raise ValueError("too big")
+                body = json.loads(self.rfile.read(n) or b"{}")
+                ok, msg = brain.set_live(body.get("genres") or [], body.get("groups") or [])
+            except Exception as e:
+                log.warning("mix change from the web page failed: %s", e)
+                ok, msg = False, "That didn't work - see the log."
+            self._send(json.dumps({"ok": ok, "message": msg}), "application/json", 200 if ok else 400)
 
     try:
         server = ThreadingHTTPServer(("0.0.0.0", port), Handler)
@@ -136,6 +153,20 @@ PAGE = r"""<!DOCTYPE html>
   #log .WARNING { color: var(--amber); } #log .ERROR, #log .CRITICAL { color: var(--red); }
   #log .src { color: var(--blue); }
   .err { color: var(--red); }
+  .mixrow { display: flex; flex-wrap: wrap; gap: 8px; margin: 4px 0 12px; }
+  .tog { display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; border-radius: 99px; cursor: pointer;
+    border: 1px solid var(--line); background: var(--panel2); color: var(--muted); font-size: 14px; user-select: none; }
+  .tog input { display: none; }
+  .tog.on { border-color: var(--pink); color: var(--text); background: rgba(232,79,166,.16); }
+  .tog .n { font-size: 12px; color: var(--muted); }
+  .genres { max-height: 190px; overflow-y: auto; display: flex; flex-wrap: wrap; gap: 6px; padding: 2px; }
+  .genres .tog { padding: 4px 10px; font-size: 13px; }
+  .mixtools { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-top: 12px; }
+  .mixtools input[type=search] { flex: 1; min-width: 140px; font: inherit; color: var(--text); background: var(--panel2);
+    border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px; }
+  button.ghost { background: transparent; border: 1px solid var(--line); color: var(--muted); font-weight: 600; }
+  #mixMsg { margin-top: 10px; font-size: 13px; color: var(--muted); }
+  #mixMsg.bad { color: var(--amber); }
 </style>
 </head>
 <body>
@@ -173,13 +204,32 @@ PAGE = r"""<!DOCTYPE html>
         <ol id="history"></ol>
       </div>
     </div>
-    <div class="card">
+    <div>
+    <div class="card" id="mixCard">
+      <div class="label">Mix</div>
+      <div class="muted" style="margin-bottom:6px">Play</div>
+      <div class="mixrow" id="groups"></div>
+      <div class="muted" style="margin-bottom:6px">Genres <span id="genreSummary"></span></div>
+      <div class="mixtools" style="margin:0 0 8px">
+        <input type="search" id="genreFind" placeholder="Find a genre…" aria-label="Find a genre">
+        <button class="ghost" id="allGenres" type="button">All genres</button>
+      </div>
+      <div class="genres" id="genres"></div>
+      <div class="mixtools">
+        <button id="applyMix" type="button">Apply</button>
+        <button class="ghost" id="resetMix" type="button">Back to normal</button>
+        <span class="muted" id="mixCount"></span>
+      </div>
+      <div id="mixMsg"></div>
+    </div>
+    <div class="card" style="margin-top:16px">
       <div class="label">Station</div>
       <div class="stats">
         <div>NAS</div><div id="nas"></div>
         <div>Library</div><div id="library"></div>
         <div>Chart positions</div><div><span id="charts"></span><div class="bar"><i id="chartsBar"></i></div></div>
         <div>Levelling</div><div><span id="levelling"></span><div class="bar"><i id="levelBar"></i></div></div>
+        <div>Mix</div><div id="mixNow"></div>
         <div>Presenter</div><div id="presenter"></div>
         <div>DJ</div><div id="dj"></div>
         <div>Voiced ahead</div><div id="ahead"></div>
@@ -189,6 +239,7 @@ PAGE = r"""<!DOCTYPE html>
         <div>Up for</div><div id="uptime"></div>
         <div>Stream</div><div id="stream" style="word-break:break-all"></div>
       </div>
+    </div>
     </div>
   </div>
 </div>
@@ -209,6 +260,59 @@ function fmtMinutes(m) {
 }
 function chip(text) { return text ? ' <span class="chip">' + esc(text) + '</span>' : ""; }
 function esc(s) { return String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c])); }
+
+// ------------------------------------------------------------------ the mix panel
+const GROUP_NAMES = {top10: "Top 10 hits", chart: "Other chart hits", other: "Album tracks & unknown"};
+let mix = null, chosenGroups = new Set(), chosenGenres = new Set(), dirty = false;
+async function loadMix() {
+  try {
+    mix = await (await fetch("/api/live", {cache: "no-store"})).json();
+    chosenGroups = new Set(mix.chosen.groups); chosenGenres = new Set(mix.chosen.genres); dirty = false;
+    drawMix();
+  } catch (e) { $("mixMsg").textContent = "Couldn't load the mix settings."; }
+}
+function drawMix() {
+  if (!mix) return;
+  const r = mix.ratio, on = [...chosenGroups];
+  const tot = on.reduce((n, k) => n + Math.max(0, r[k]), 0) || 1;
+  $("groups").innerHTML = ["top10", "chart", "other"].map(k =>
+    `<label class="tog ${chosenGroups.has(k) ? "on" : ""}"><input type="checkbox" data-g="${k}" ${chosenGroups.has(k) ? "checked" : ""}>` +
+    `${GROUP_NAMES[k]} <span class="n">${(mix.groups[k] || 0).toLocaleString()}` +
+    (chosenGroups.has(k) && on.length > 1 ? ` · ${Math.round(100 * Math.max(0, r[k]) / tot)}%` : "") + `</span></label>`).join("");
+  const find = $("genreFind").value.trim().toLowerCase();
+  const list = mix.genres.filter(g => !find || g.name.toLowerCase().includes(find) || chosenGenres.has(g.key));
+  const shown = find ? list : list.filter((g, i) => i < 60 || chosenGenres.has(g.key));
+  $("genres").innerHTML = shown.map(g =>
+    `<label class="tog ${chosenGenres.has(g.key) ? "on" : ""}"><input type="checkbox" data-k="${esc(g.key)}" ${chosenGenres.has(g.key) ? "checked" : ""}>` +
+    `${esc(g.name)} <span class="n">${g.count.toLocaleString()}</span></label>`).join("") +
+    (!find && list.length > shown.length ? `<span class="muted" style="padding:4px">+ ${list.length - shown.length} more - type to find them</span>` : "");
+  $("genreSummary").textContent = chosenGenres.size ? `(${chosenGenres.size} chosen)` : "(all)";
+  $("allGenres").disabled = !chosenGenres.size;
+  $("mixCount").textContent = dirty ? "Not applied yet" : (mix.matching != null ? `${mix.matching.toLocaleString()} songs in the mix` : "");
+}
+$("groups").addEventListener("change", e => {
+  const k = e.target.dataset.g; if (!k) return;
+  e.target.checked ? chosenGroups.add(k) : chosenGroups.delete(k); dirty = true; drawMix();
+});
+$("genres").addEventListener("change", e => {
+  const k = e.target.dataset.k; if (k === undefined) return;
+  e.target.checked ? chosenGenres.add(k) : chosenGenres.delete(k); dirty = true; drawMix();
+});
+$("genreFind").addEventListener("input", drawMix);
+$("allGenres").onclick = () => { chosenGenres.clear(); dirty = true; drawMix(); };
+async function applyMix(groups, genres) {
+  $("mixMsg").className = ""; $("mixMsg").textContent = "Applying…";
+  try {
+    const r = await fetch("/api/live", {method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({groups, genres})});
+    const d = await r.json();
+    $("mixMsg").textContent = d.message; $("mixMsg").className = d.ok ? "" : "bad";
+    if (d.ok) { await loadMix(); refresh(); }
+  } catch (e) { $("mixMsg").textContent = "Couldn't reach the radio."; $("mixMsg").className = "bad"; }
+}
+$("applyMix").onclick = () => applyMix([...chosenGroups], [...chosenGenres]);
+$("resetMix").onclick = () => { $("genreFind").value = ""; applyMix(["top10", "chart", "other"], []); };
+loadMix();
 
 async function refresh() {
   try {
@@ -242,6 +346,7 @@ async function refresh() {
     $("levelBar").style.width = (l.total ? 100 * l.levelled / l.total : 0) + "%";
     $("dj").textContent = s.dj;
     $("presenter").textContent = s.presenter || "—";
+    $("mixNow").textContent = s.mix || "—";
     $("ahead").textContent = s.voiced_ahead || "—";
     const cu = s.coming_up || [];
     $("comingBox").hidden = !cu.length;

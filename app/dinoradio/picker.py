@@ -11,13 +11,41 @@ from .db import connect
 log = logging.getLogger("picker")
 
 GROUPS = ("top10", "chart", "other")
+NO_GENRE = "(no genre)"
+_GENRE_SPLIT = re.compile(r"\s*[;/|,]\s*")
 _CHRISTMAS = re.compile(r"christmas|xmas|santa|jingle bell|mistletoe|sleigh ride|rudolph", re.I)
+
+
+def genre_keys(raw) -> list:
+    """'Pop/Rock; Soul' -> ['pop', 'rock', 'soul'] (lower case, tidy), or [] for no genre."""
+    out = []
+    for g in _GENRE_SPLIT.split(raw or ""):
+        k = re.sub(r"[^\w&+']+", " ", g.lower()).strip()
+        if k and k not in out:
+            out.append(k)
+    return out
 
 
 class Picker:
     def __init__(self, settings, rng=random):
         self.s = settings
         self.rng = rng
+        # Changed on the fly from the web page: which genres (empty = all) and which groups play.
+        self.live = {"genres": [], "groups": list(GROUPS)}
+        self.ignoring_live = False
+
+    def set_live(self, genres, groups):
+        self.live = {"genres": sorted({g for g in genres if g}), "groups": [g for g in GROUPS if g in groups]}
+
+    def live_matches(self, row) -> bool:
+        """Does a song fit the genres and groups chosen on the web page?"""
+        if self.group_of(row) not in self.live["groups"]:
+            return False
+        want = self.live["genres"]
+        if not want:
+            return True
+        keys = genre_keys(row["genre"])
+        return (not keys and NO_GENRE in want) or any(k in want for k in keys)
 
     def _christmas_allowed(self) -> bool:
         mode = (self.s.christmas or "december").lower()
@@ -27,11 +55,13 @@ class Picker:
             return False
         return datetime.date.today().month == 12
 
-    def _choose_group(self) -> str:
-        weights = [max(0, self.s.top10_percent), max(0, self.s.chart_percent), max(0, self.s.other_percent)]
+    def _choose_group(self, groups=GROUPS) -> str:
+        """A group, by the usual percentages - among the groups that are switched on, in the same ratio."""
+        base = {"top10": self.s.top10_percent, "chart": self.s.chart_percent, "other": self.s.other_percent}
+        weights = [max(0, base[g]) for g in groups]
         if sum(weights) == 0:
-            weights = [1, 1, 1]
-        return self.rng.choices(GROUPS, weights=weights)[0]
+            weights = [1] * len(groups)
+        return self.rng.choices(list(groups), weights=weights)[0]
 
     def _tracks(self):
         rows = connect().execute(
@@ -66,9 +96,17 @@ class Picker:
     def pick(self, exclude_ids=(), exclude_artists=(), exclude_keys=()):
         """The next song (a database row), or None if the library is empty.
         exclude_artists / exclude_keys: songs already planned but not played yet."""
-        tracks = [t for t in self._tracks() if t["id"] not in exclude_ids]
-        if not tracks:
+        everything = [t for t in self._tracks() if t["id"] not in exclude_ids]
+        if not everything:
             return None
+        tracks = [t for t in everything if self.live_matches(t)]
+        groups = [g for g in GROUPS if g in self.live["groups"]]
+        if not tracks or not groups:
+            # nothing fits the web page's choices (any more) - keep the music going regardless
+            self.ignoring_live = True
+            tracks, groups = everything, list(GROUPS)
+        else:
+            self.ignoring_live = False
         con = connect()
         since = time.time() - self.s.song_repeat_hours * 3600
         recent_songs = {r[0] for r in con.execute("SELECT chart_key FROM plays WHERE played > ?", (since,))}
@@ -81,8 +119,8 @@ class Picker:
         for t in tracks:
             by_group[self.group_of(t)].append(t)
 
-        first = self._choose_group()
-        order = [first] + [g for g in GROUPS if g != first]
+        first = self._choose_group(groups)
+        order = [first] + [g for g in groups if g != first]
         # Strictest rules first; relax them only if nothing at all fits
         for rules in ("both", "song", "none"):
             for g in order:
@@ -97,6 +135,37 @@ class Picker:
                         log.debug("wanted %s, took %s (rules: %s)", first, g, rules)
                     return choice
         return None
+
+    def catalogue(self):
+        """For the web page: every genre with how many songs have it, and how many songs are in each group."""
+        names_seen, counts = {}, {}
+        groups = {g: 0 for g in GROUPS}
+        for t in self._tracks():
+            groups[self.group_of(t)] += 1
+            raws = [g.strip() for g in _GENRE_SPLIT.split(t["genre"] or "") if g.strip()]
+            keys = genre_keys(t["genre"]) or [NO_GENRE]
+            for k in keys:
+                counts[k] = counts.get(k, 0) + 1
+            for raw in raws:
+                k = (genre_keys(raw) or [None])[0]
+                if k:
+                    names_seen.setdefault(k, {}).setdefault(raw, 0)
+                    names_seen[k][raw] += 1
+        genres = []
+        for k, n in counts.items():
+            spellings = names_seen.get(k)
+            name = max(spellings, key=spellings.get) if spellings else "(No genre)"
+            genres.append({"key": k, "name": name, "count": n})
+        genres.sort(key=lambda g: (-g["count"], g["name"].lower()))
+        return {"genres": genres, "groups": groups}
+
+    def count_matching(self, genres, groups):
+        saved = self.live
+        try:
+            self.set_live(genres, groups)
+            return sum(1 for t in self._tracks() if self.live_matches(t))
+        finally:
+            self.live = saved
 
     @staticmethod
     def played(row):
