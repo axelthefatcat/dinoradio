@@ -1,5 +1,6 @@
 """Chooses what plays next: mostly top 10 hits, then other chart hits, then album tracks."""
 import datetime
+import functools
 import logging
 import random
 import re
@@ -19,7 +20,8 @@ _WHOLE_GENRES = [(re.compile(r"folk\s*,\s*world\s*,?\s*(?:&|and)\s*country", re.
                  (re.compile(r"funk\s*/\s*soul", re.I), "Funk / Soul")]
 
 
-def split_genres(raw) -> list:
+@functools.lru_cache(maxsize=20000)
+def split_genres(raw) -> tuple:
     """'Rock; Folk, World, & Country' -> ['Rock', 'Folk, World & Country'] (as written, tidied)."""
     text, kept = raw or "", []
     for pattern, name in _WHOLE_GENRES:
@@ -32,28 +34,30 @@ def split_genres(raw) -> list:
         part = re.sub(r"\x00(\d+)\x00", lambda m: kept[int(m.group(1))], part).strip()
         if part:
             out.append(part)
-    return out
+    return tuple(out)
 _CHRISTMAS = re.compile(r"christmas|xmas|santa|jingle bell|mistletoe|sleigh ride|rudolph", re.I)
 
 
-def genre_keys(raw) -> list:
+@functools.lru_cache(maxsize=20000)
+def genre_keys(raw) -> tuple:
     """'Pop/Rock; Soul' -> ['pop', 'rock', 'soul'] (lower case, tidy), or [] for no genre."""
     out = []
     for g in split_genres(raw):
         k = re.sub(r"[^\w&+']+", " ", g.lower()).strip()
         if k and k not in out:
             out.append(k)
-    return out
+    return tuple(out)
 
 
-def style_keys(raw) -> list:
+@functools.lru_cache(maxsize=50000)
+def style_keys(raw) -> tuple:
     """Styles are kept in the comment tag, separated by semicolons: 'Synth-pop; New Wave'."""
     out = []
     for g in (raw or "").split(";"):
         k = re.sub(r"[^\w&+']+", " ", g.lower()).strip()
         if k and k not in out:
             out.append(k)
-    return out
+    return tuple(out)
 
 
 class Picker:
@@ -104,7 +108,16 @@ class Picker:
             weights = [1] * len(groups)
         return self.rng.choices(list(groups), weights=weights)[0]
 
+    TRACKS_MAX_AGE = 30
+
+    def invalidate(self):
+        """The library has changed (scan, chart positions, styles): read it afresh next time."""
+        self._cache = None
+
     def _tracks(self):
+        cache = getattr(self, "_cache", None)
+        if cache is not None and time.time() - cache[0] < self.TRACKS_MAX_AGE and cache[1] == self._christmas_allowed():
+            return cache[2]
         rows = connect().execute(
             """SELECT t.id, t.path, t.artist, t.title, t.album, t.genre, t.styles, t.duration, t.chart_key, t.gain,
                       c.country, c.position, c.year
@@ -123,6 +136,7 @@ class Picker:
                                      or _CHRISTMAS.search(r["album"] or "")):
                 continue
             out.append(r)
+        self._cache = (time.time(), christmas_ok, out)
         return out
 
     @staticmethod

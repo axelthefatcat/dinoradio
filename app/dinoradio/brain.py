@@ -625,11 +625,13 @@ class Brain:
                     self.lib.message = f"Scan stopped: {e}"
                     log.warning(self.lib.message)
                 last_quick = time.time()
+                self.picker.invalidate()
                 self.voices.tidy()
             if not self.standby and not self.rescan_requested:
                 # songs scanned before styles were collected: read their comment tags (once, in the background)
                 n = self.lib.read_missing_styles(stop=self.stop)
                 if n:
+                    self.picker.invalidate()
                     log.info("styles read for %d songs", n)
             self.stop.wait(20)
 

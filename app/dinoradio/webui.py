@@ -344,6 +344,7 @@ for (const [id, set, find, all] of [["genres", () => chosenGenres, "genreFind", 
 }
 async function applyMix(groups, genres, styles) {
   $("mixMsg").className = ""; $("mixMsg").textContent = "Applying…";
+  $("applyMix").disabled = $("resetMix").disabled = true;
   try {
     const r = await fetch("/api/live", {method: "POST", headers: {"Content-Type": "application/json"},
       body: JSON.stringify({groups, genres, styles})});
@@ -351,9 +352,16 @@ async function applyMix(groups, genres, styles) {
     $("mixMsg").textContent = d.message; $("mixMsg").className = d.ok ? "" : "bad";
     if (d.ok) { await loadMix(); refresh(); }
   } catch (e) { $("mixMsg").textContent = "Couldn't reach the radio."; $("mixMsg").className = "bad"; }
+  $("applyMix").disabled = $("resetMix").disabled = false;
 }
 $("applyMix").onclick = () => applyMix([...chosenGroups], [...chosenGenres], [...chosenStyles]);
-$("resetMix").onclick = () => { $("genreFind").value = ""; $("styleFind").value = ""; applyMix(["top10", "chart", "other"], [], []); };
+$("resetMix").onclick = () => {
+  // show it straight away; the radio catches up a moment later
+  $("genreFind").value = ""; $("styleFind").value = "";
+  chosenGroups = new Set(["top10", "chart", "other"]); chosenGenres = new Set(); chosenStyles = new Set();
+  dirty = false; drawMix(); refreshStyles();
+  applyMix(["top10", "chart", "other"], [], []);
+};
 loadMix();
 
 async function refresh() {
