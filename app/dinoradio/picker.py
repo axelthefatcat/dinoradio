@@ -65,12 +65,13 @@ class Picker:
         self.s = settings
         self.rng = rng
         # Changed on the fly from the web page: which genres (empty = all) and which groups play.
-        self.live = {"genres": [], "styles": [], "groups": list(GROUPS)}
+        self.live = {"genres": [], "styles": [], "groups": list(GROUPS), "not_genres": [], "not_styles": []}
         self.ignoring_live = False
 
-    def set_live(self, genres, groups, styles=()):
+    def set_live(self, genres, groups, styles=(), not_genres=(), not_styles=()):
         self.live = {"genres": sorted({g for g in genres if g}), "styles": sorted({g for g in styles if g}),
-                     "groups": [g for g in GROUPS if g in groups]}
+                     "groups": [g for g in GROUPS if g in groups],
+                     "not_genres": sorted({g for g in not_genres if g}), "not_styles": sorted({g for g in not_styles if g})}
 
     def live_matches(self, row) -> bool:
         """Does a song fit the genres and groups chosen on the web page?"""
@@ -79,6 +80,17 @@ class Picker:
     def _fits(self, row, live) -> bool:
         if self.group_of(row) not in live["groups"]:
             return False
+        # anything excluded never plays
+        no = live.get("not_genres") or []
+        if no:
+            keys = genre_keys(row["genre"])
+            if (not keys and NO_GENRE in no) or any(k in no for k in keys):
+                return False
+        no = live.get("not_styles") or []
+        if no:
+            keys = style_keys(row["styles"])
+            if (not keys and NO_STYLE in no) or any(k in no for k in keys):
+                return False
         # any of the chosen genres, and any of the chosen styles (nothing chosen = all)
         want = live["genres"]
         if want:
@@ -133,7 +145,7 @@ class Picker:
             if excluded and any(g in genre for g in excluded):
                 continue
             if not christmas_ok and (_CHRISTMAS.search(r["genre"] or "") or _CHRISTMAS.search(r["title"] or "")
-                                     or _CHRISTMAS.search(r["album"] or "")):
+                                     or _CHRISTMAS.search(r["album"] or "") or _CHRISTMAS.search(r["styles"] or "")):
                 continue
             out.append(r)
         self._cache = (time.time(), christmas_ok, out)
@@ -236,10 +248,10 @@ class Picker:
         styles.sort(key=lambda g: (-g["count"], g["name"].lower()))
         return {"genres": genres, "styles": styles, "groups": groups, "styles_unread": unread}
 
-    def count_matching(self, genres, groups, styles=()):
+    def count_matching(self, genres, groups, styles=(), not_genres=(), not_styles=()):
         saved = self.live
         try:
-            self.set_live(genres, groups, styles)
+            self.set_live(genres, groups, styles, not_genres, not_styles)
             return sum(1 for t in self._tracks() if self.live_matches(t))
         finally:
             self.live = saved

@@ -83,7 +83,8 @@ def serve(brain, port: int):
                 if n > 100_000:
                     raise ValueError("too big")
                 body = json.loads(self.rfile.read(n) or b"{}")
-                ok, msg = brain.set_live(body.get("genres") or [], body.get("groups") or [], body.get("styles") or [])
+                ok, msg = brain.set_live(body.get("genres") or [], body.get("groups") or [], body.get("styles") or [],
+                                         body.get("not_genres") or [], body.get("not_styles") or [])
             except Exception as e:
                 log.warning("mix change from the web page failed: %s", e)
                 ok, msg = False, "That didn't work - see the log."
@@ -164,6 +165,8 @@ PAGE = r"""<!DOCTYPE html>
     border: 1px solid var(--line); background: var(--panel2); color: var(--muted); font-size: 14px; user-select: none; }
   .tog input { display: none; }
   .tog.on { border-color: var(--pink); color: var(--text); background: rgba(232,79,166,.16); }
+  .tog.no { border-color: var(--red); color: var(--red); background: rgba(255,90,90,.10); text-decoration: line-through; }
+  .tog .n { display: inline-block; }        /* keeps the count from being crossed out */
   .tog .n { font-size: 12px; color: var(--muted); }
   .genres { max-height: 190px; overflow-y: auto; display: flex; flex-wrap: wrap; gap: 6px; padding: 2px; }
   .genres .tog { padding: 4px 10px; font-size: 13px; }
@@ -276,11 +279,14 @@ function esc(s) { return String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","
 // ------------------------------------------------------------------ the mix panel
 const GROUP_NAMES = {top10: "Top 10 hits", chart: "Other chart hits", other: "Album tracks & unknown"};
 let mix = null, chosenGroups = new Set(), chosenGenres = new Set(), chosenStyles = new Set(), dirty = false;
+let notGenres = new Set(), notStyles = new Set();
+const tagNames = {};    // key -> how it's written, remembered so excluded ones can always be shown
 async function loadMix() {
   try {
     mix = await (await fetch("/api/live", {cache: "no-store"})).json();
     chosenGroups = new Set(mix.chosen.groups); chosenGenres = new Set(mix.chosen.genres);
     chosenStyles = new Set(mix.chosen.styles || []); dirty = false;
+    notGenres = new Set(mix.chosen.not_genres || []); notStyles = new Set(mix.chosen.not_styles || []);
     drawMix();
     if (mix.styles_unread) setTimeout(() => { if (!dirty) loadMix(); }, 15000);   // styles still being read
   } catch (e) { $("mixMsg").textContent = "Couldn't load the mix settings."; }
@@ -293,9 +299,9 @@ function drawMix() {
     `<label class="tog ${chosenGroups.has(k) ? "on" : ""}"><input type="checkbox" data-g="${k}" ${chosenGroups.has(k) ? "checked" : ""}>` +
     `${GROUP_NAMES[k]} <span class="n">${(mix.groups[k] || 0).toLocaleString()}` +
     (chosenGroups.has(k) && on.length > 1 ? ` · ${Math.round(100 * Math.max(0, r[k]) / tot)}%` : "") + `</span></label>`).join("");
-  drawList("genres", mix.genres, chosenGenres, $("genreFind").value, "genreSummary", "allGenres", "");
+  drawList("genres", mix.genres, chosenGenres, notGenres, $("genreFind").value, "genreSummary", "allGenres", "");
   $("styleFor").textContent = chosenGenres.size ? " in the chosen genres" : "";
-  drawList("styles", mix.styles || [], chosenStyles, $("styleFind").value, "styleSummary", "allStyles",
+  drawList("styles", mix.styles || [], chosenStyles, notStyles, $("styleFind").value, "styleSummary", "allStyles",
     mix.styles_unread ? `Still reading styles from ${mix.styles_unread.toLocaleString()} songs' tags…` : "");
   $("mixCount").textContent = dirty ? "Not applied yet" : (mix.matching != null ? `${mix.matching.toLocaleString()} songs in the mix` : "");
 }
@@ -311,7 +317,7 @@ async function refreshStyles() {
     if (ask !== stylesAsk) return;                     // a newer change has been made since
     mix.styles = d.styles; mix.styles_unread = d.styles_unread;
     const have = new Set(d.styles.map(s => s.key));
-    chosenStyles.forEach(s => { if (!have.has(s)) chosenStyles.delete(s); });
+    chosenStyles.forEach(s => { if (!have.has(s)) chosenStyles.delete(s); });   // (excluded ones are kept)
     drawMix();
   } catch (e) { /* keep the list as it was */ }
 }
@@ -319,46 +325,65 @@ $("groups").addEventListener("change", e => {
   const k = e.target.dataset.g; if (!k) return;
   e.target.checked ? chosenGroups.add(k) : chosenGroups.delete(k); dirty = true; drawMix(); refreshStyles();
 });
-function drawList(id, items, chosen, findText, summaryId, allId, note) {
+function drawList(id, items, chosen, nots, findText, summaryId, allId, note) {
+  items.forEach(g => tagNames[g.key] = g.name);
+  // excluded ones always stay visible (so they can be un-excluded), even if this list doesn't have them
+  const have = new Set(items.map(g => g.key));
+  items = items.concat([...nots].filter(k => !have.has(k)).map(k => ({key: k, name: tagNames[k] || k, count: 0})));
   const find = findText.trim().toLowerCase();
-  const list = items.filter(g => !find || g.name.toLowerCase().includes(find) || chosen.has(g.key));
-  const shown = find ? list : list.filter((g, i) => i < 60 || chosen.has(g.key));
+  const keep = g => chosen.has(g.key) || nots.has(g.key);
+  const list = items.filter(g => !find || g.name.toLowerCase().includes(find) || keep(g));
+  const shown = find ? list : list.filter((g, i) => i < 60 || keep(g));
   $(id).innerHTML = (note ? `<span class="muted" style="padding:4px;width:100%">${esc(note)}</span>` : "") +
     (items.length ? "" : `<span class="muted" style="padding:4px">None found</span>`) +
-    shown.map(g =>
-    `<label class="tog ${chosen.has(g.key) ? "on" : ""}"><input type="checkbox" data-k="${esc(g.key)}" ${chosen.has(g.key) ? "checked" : ""}>` +
-    `${esc(g.name)} <span class="n">${g.count.toLocaleString()}</span></label>`).join("") +
+    shown.map(g => {
+      const st = chosen.has(g.key) ? "on" : nots.has(g.key) ? "no" : "";
+      const tip = st === "on" ? "Playing - click to exclude" : st === "no" ? "Never played - click to clear" : "Click to play only these (twice to exclude)";
+      return `<span class="tog ${st}" role="button" tabindex="0" title="${tip}" data-k="${esc(g.key)}">` +
+        `${esc(g.name)} <span class="n">${g.count.toLocaleString()}</span></span>`;
+    }).join("") +
     (!find && list.length > shown.length ? `<span class="muted" style="padding:4px">+ ${list.length - shown.length} more - type to find them</span>` : "");
-  $(summaryId).textContent = chosen.size ? `(${chosen.size} chosen)` : "(all)";
-  $(allId).disabled = !chosen.size;
+  const bits = [];
+  if (chosen.size) bits.push(`${chosen.size} chosen`);
+  if (nots.size) bits.push(`${nots.size} excluded`);
+  $(summaryId).textContent = bits.length ? `(${bits.join(", ")})` : "(all)";
+  $(allId).disabled = !chosen.size && !nots.size;
 }
-for (const [id, set, find, all] of [["genres", () => chosenGenres, "genreFind", "allGenres"],
-                                     ["styles", () => chosenStyles, "styleFind", "allStyles"]]) {
-  $(id).addEventListener("change", e => {
-    const k = e.target.dataset.k; if (k === undefined) return;
-    e.target.checked ? set().add(k) : set().delete(k); dirty = true; drawMix();
+for (const [id, set, nots, find, all] of [["genres", () => chosenGenres, () => notGenres, "genreFind", "allGenres"],
+                                           ["styles", () => chosenStyles, () => notStyles, "styleFind", "allStyles"]]) {
+  // each click moves a button on: off -> play only these -> never play -> off
+  const cycle = e => {
+    const el = e.target.closest(".tog[data-k]"); if (!el) return;
+    const k = el.dataset.k;
+    if (set().has(k)) { set().delete(k); nots().add(k); }
+    else if (nots().has(k)) { nots().delete(k); }
+    else { set().add(k); }
+    dirty = true; drawMix();
     if (id === "genres") refreshStyles();
-  });
+  };
+  $(id).addEventListener("click", cycle);
+  $(id).addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); cycle(e); } });
   $(find).addEventListener("input", drawMix);
-  $(all).onclick = () => { set().clear(); dirty = true; drawMix(); if (id === "genres") refreshStyles(); };
+  $(all).onclick = () => { set().clear(); nots().clear(); dirty = true; drawMix(); if (id === "genres") refreshStyles(); };
 }
-async function applyMix(groups, genres, styles) {
+async function applyMix(groups, genres, styles, not_genres = [], not_styles = []) {
   $("mixMsg").className = ""; $("mixMsg").textContent = "Applying…";
   $("applyMix").disabled = $("resetMix").disabled = true;
   try {
     const r = await fetch("/api/live", {method: "POST", headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({groups, genres, styles})});
+      body: JSON.stringify({groups, genres, styles, not_genres, not_styles})});
     const d = await r.json();
     $("mixMsg").textContent = d.message; $("mixMsg").className = d.ok ? "" : "bad";
     if (d.ok) { await loadMix(); refresh(); }
   } catch (e) { $("mixMsg").textContent = "Couldn't reach the radio."; $("mixMsg").className = "bad"; }
   $("applyMix").disabled = $("resetMix").disabled = false;
 }
-$("applyMix").onclick = () => applyMix([...chosenGroups], [...chosenGenres], [...chosenStyles]);
+$("applyMix").onclick = () => applyMix([...chosenGroups], [...chosenGenres], [...chosenStyles], [...notGenres], [...notStyles]);
 $("resetMix").onclick = () => {
   // show it straight away; the radio catches up a moment later
   $("genreFind").value = ""; $("styleFind").value = "";
   chosenGroups = new Set(["top10", "chart", "other"]); chosenGenres = new Set(); chosenStyles = new Set();
+  notGenres = new Set(); notStyles = new Set();
   dirty = false; drawMix(); refreshStyles();
   applyMix(["top10", "chart", "other"], [], []);
 };

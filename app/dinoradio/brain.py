@@ -201,8 +201,9 @@ class Brain:
         try:
             with open(self.LIVE_FILE) as f:
                 d = json.load(f)
-            self.picker.set_live(d.get("genres") or [], d.get("groups") or list(PICKER_GROUPS), d.get("styles") or [])
-            if d.get("genres") or d.get("styles") or len(self.picker.live["groups"]) < 3:
+            self.picker.set_live(d.get("genres") or [], d.get("groups") or list(PICKER_GROUPS), d.get("styles") or [],
+                                 d.get("not_genres") or [], d.get("not_styles") or [])
+            if any(d.get(k) for k in ("genres", "styles", "not_genres", "not_styles")) or len(self.picker.live["groups"]) < 3:
                 log.info("mix from the web page: %s", self._live_text())
         except (OSError, ValueError):
             pass
@@ -213,21 +214,25 @@ class Brain:
         groups = "everything" if len(lv["groups"]) == 3 else " + ".join(names[g] for g in lv["groups"])
         genres = "all genres" if not lv["genres"] else ", ".join(lv["genres"])
         styles = (", styles: " + ", ".join(lv["styles"])) if lv.get("styles") else ""
-        return f"{groups}, {genres}{styles}"
+        nots = (lv.get("not_genres") or []) + (lv.get("not_styles") or [])
+        nots = (", not: " + ", ".join(nots)) if nots else ""
+        return f"{groups}, {genres}{styles}{nots}"
 
-    def set_live(self, genres, groups, styles=()):
+    def set_live(self, genres, groups, styles=(), not_genres=(), not_styles=()):
         """New genres / mix from the web page. What's playing and the song already queued after it carry on
         as they are; planned songs that no longer fit are swapped for ones that do."""
         groups = [g for g in PICKER_GROUPS if g in (groups or [])]
         genres = sorted({str(g).strip().lower() for g in (genres or []) if str(g).strip()})
         styles = sorted({str(g).strip().lower() for g in (styles or []) if str(g).strip()})
+        not_genres = sorted({str(g).strip().lower() for g in (not_genres or []) if str(g).strip()} - set(genres))
+        not_styles = sorted({str(g).strip().lower() for g in (not_styles or []) if str(g).strip()} - set(styles))
         if not groups:
             return False, "Choose at least one of top 10 hits, other chart hits or album tracks."
-        n = self.picker.count_matching(genres, groups, styles)
+        n = self.picker.count_matching(genres, groups, styles, not_genres, not_styles)
         if n == 0:
             return False, "No songs in the library fit that - nothing changed."
         with self.plan_lock:
-            self.picker.set_live(genres, groups, styles)
+            self.picker.set_live(genres, groups, styles, not_genres, not_styles)
             tmp = self.LIVE_FILE + ".part"
             with open(tmp, "w") as f:
                 json.dump(self.picker.live, f)
@@ -255,7 +260,8 @@ class Brain:
         lv = self.picker.live
         return {"genres": cat["genres"], "styles": cat["styles"], "styles_unread": cat["styles_unread"],
                 "groups": cat["groups"], "chosen": lv,
-                "matching": self.picker.count_matching(lv["genres"], lv["groups"], lv.get("styles") or []),
+                "matching": self.picker.count_matching(lv["genres"], lv["groups"], lv.get("styles") or [],
+                                                       lv.get("not_genres") or [], lv.get("not_styles") or []),
                 "ratio": {"top10": self.s.top10_percent, "chart": self.s.chart_percent,
                           "other": self.s.other_percent}}
 
