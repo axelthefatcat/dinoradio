@@ -64,7 +64,13 @@ def serve(brain, port: int):
                 after = int((parse_qs(url.query).get("after") or ["0"])[0] or 0)
                 self._send(json.dumps(LOG.since(after)), "application/json")
             elif url.path == "/api/live":
-                self._send(json.dumps(brain.live_info()), "application/json")
+                q = parse_qs(url.query)
+                if "for" in q:       # the styles to list for a selection that isn't applied yet
+                    info = brain.live_info(genres=q.get("genre", []), groups=q.get("group", []))
+                else:
+                    lv = brain.picker.live
+                    info = brain.live_info(genres=lv["genres"], groups=lv["groups"])
+                self._send(json.dumps(info), "application/json")
             else:
                 self._send("Not found", "text/plain", 404)
 
@@ -215,7 +221,7 @@ PAGE = r"""<!DOCTYPE html>
         <button class="ghost" id="allGenres" type="button">All genres</button>
       </div>
       <div class="genres" id="genres"></div>
-      <div class="muted" style="margin:14px 0 6px">Styles <span id="styleSummary"></span></div>
+      <div class="muted" style="margin:14px 0 6px">Styles<span id="styleFor"></span> <span id="styleSummary"></span></div>
       <div class="mixtools" style="margin:0 0 8px">
         <input type="search" id="styleFind" placeholder="Find a style…" aria-label="Find a style">
         <button class="ghost" id="allStyles" type="button">All styles</button>
@@ -288,13 +294,30 @@ function drawMix() {
     `${GROUP_NAMES[k]} <span class="n">${(mix.groups[k] || 0).toLocaleString()}` +
     (chosenGroups.has(k) && on.length > 1 ? ` · ${Math.round(100 * Math.max(0, r[k]) / tot)}%` : "") + `</span></label>`).join("");
   drawList("genres", mix.genres, chosenGenres, $("genreFind").value, "genreSummary", "allGenres", "");
+  $("styleFor").textContent = chosenGenres.size ? " in the chosen genres" : "";
   drawList("styles", mix.styles || [], chosenStyles, $("styleFind").value, "styleSummary", "allStyles",
     mix.styles_unread ? `Still reading styles from ${mix.styles_unread.toLocaleString()} songs' tags…` : "");
   $("mixCount").textContent = dirty ? "Not applied yet" : (mix.matching != null ? `${mix.matching.toLocaleString()} songs in the mix` : "");
 }
+let stylesAsk = 0;
+async function refreshStyles() {
+  // only the styles found among the songs of the chosen genres (and Play choices)
+  const ask = ++stylesAsk;
+  const q = new URLSearchParams({for: "1"});
+  chosenGenres.forEach(g => q.append("genre", g));
+  chosenGroups.forEach(g => q.append("group", g));
+  try {
+    const d = await (await fetch("/api/live?" + q, {cache: "no-store"})).json();
+    if (ask !== stylesAsk) return;                     // a newer change has been made since
+    mix.styles = d.styles; mix.styles_unread = d.styles_unread;
+    const have = new Set(d.styles.map(s => s.key));
+    chosenStyles.forEach(s => { if (!have.has(s)) chosenStyles.delete(s); });
+    drawMix();
+  } catch (e) { /* keep the list as it was */ }
+}
 $("groups").addEventListener("change", e => {
   const k = e.target.dataset.g; if (!k) return;
-  e.target.checked ? chosenGroups.add(k) : chosenGroups.delete(k); dirty = true; drawMix();
+  e.target.checked ? chosenGroups.add(k) : chosenGroups.delete(k); dirty = true; drawMix(); refreshStyles();
 });
 function drawList(id, items, chosen, findText, summaryId, allId, note) {
   const find = findText.trim().toLowerCase();
@@ -314,9 +337,10 @@ for (const [id, set, find, all] of [["genres", () => chosenGenres, "genreFind", 
   $(id).addEventListener("change", e => {
     const k = e.target.dataset.k; if (k === undefined) return;
     e.target.checked ? set().add(k) : set().delete(k); dirty = true; drawMix();
+    if (id === "genres") refreshStyles();
   });
   $(find).addEventListener("input", drawMix);
-  $(all).onclick = () => { set().clear(); dirty = true; drawMix(); };
+  $(all).onclick = () => { set().clear(); dirty = true; drawMix(); if (id === "genres") refreshStyles(); };
 }
 async function applyMix(groups, genres, styles) {
   $("mixMsg").className = ""; $("mixMsg").textContent = "Applying…";

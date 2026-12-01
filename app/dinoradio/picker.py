@@ -70,15 +70,18 @@ class Picker:
 
     def live_matches(self, row) -> bool:
         """Does a song fit the genres and groups chosen on the web page?"""
-        if self.group_of(row) not in self.live["groups"]:
+        return self._fits(row, self.live)
+
+    def _fits(self, row, live) -> bool:
+        if self.group_of(row) not in live["groups"]:
             return False
         # any of the chosen genres, and any of the chosen styles (nothing chosen = all)
-        want = self.live["genres"]
+        want = live["genres"]
         if want:
             keys = genre_keys(row["genre"])
             if not ((not keys and NO_GENRE in want) or any(k in want for k in keys)):
                 return False
-        want = self.live.get("styles") or []
+        want = live.get("styles") or []
         if want:
             keys = style_keys(row["styles"])
             if not ((not keys and NO_STYLE in want) or any(k in want for k in keys)):
@@ -174,8 +177,13 @@ class Picker:
                     return choice
         return None
 
-    def catalogue(self):
-        """For the web page: every genre with how many songs have it, and how many songs are in each group."""
+    def catalogue(self, genres=None, groups=None):
+        """For the web page: every genre with how many songs have it, how many songs are in each group, and the
+        styles - only those found among songs of the given genres/groups (all of them when none are given)."""
+        style_filter = None
+        if genres or groups:
+            style_filter = {"genres": sorted(set(genres or [])), "styles": [],
+                            "groups": [g for g in GROUPS if g in (groups or GROUPS)]}
         names_seen, counts = {}, {}
         snames, scounts, unread = {}, {}, 0
         groups = {g: 0 for g in GROUPS}
@@ -183,6 +191,8 @@ class Picker:
             groups[self.group_of(t)] += 1
             if t["styles"] is None:
                 unread += 1
+            elif style_filter is not None and not self._fits(t, style_filter):
+                pass
             else:
                 for raw in [p.strip() for p in t["styles"].split(";") if p.strip()] or [None]:
                     k = (style_keys(raw) or [NO_STYLE])[0] if raw else NO_STYLE

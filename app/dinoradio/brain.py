@@ -250,8 +250,8 @@ class Brain:
             msg += " That's only a few songs, so repeats will come round sooner than usual."
         return True, msg
 
-    def live_info(self):
-        cat = self.picker.catalogue()
+    def live_info(self, genres=None, groups=None):
+        cat = self.picker.catalogue(genres=genres, groups=groups)
         lv = self.picker.live
         return {"genres": cat["genres"], "styles": cat["styles"], "styles_unread": cat["styles_unread"],
                 "groups": cat["groups"], "chosen": lv,
