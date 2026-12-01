@@ -271,10 +271,10 @@ class Library:
         return done
 
     VOCALS_FILES = ("dinoradio-vocals.tsv", ".dinoradio-vocals.tsv")   # written into the music folder by
-                                                                        # find-vocal-starts (on a Mac/PC)
+                                                                        # analyse-music (on a Mac/PC)
 
     def import_vocal_starts(self, last_mtime=0.0):
-        """Reads when the singing starts in each song, from the file find-vocal-starts writes into the music
+        """Reads when the singing starts in each song, from the file analyse-music writes into the music
         folder. Returns (new mtime, songs updated); does nothing if the file hasn't changed."""
         for name in self.VOCALS_FILES:
             path = os.path.join(self.root, name)
@@ -307,6 +307,49 @@ class Library:
             if v is not None and v != row["vocal_s"]:
                 con.execute("UPDATE tracks SET vocal_s = ? WHERE id = ?", (v, row["id"]))
                 n += 1
+        return mtime, n
+
+    LEVELS_FILE = "dinoradio-levels.tsv"      # written into the music folder by analyse-music (on a Mac/PC)
+
+    def import_levels(self, last_mtime=0.0):
+        """Reads the loudness and shape of each song measured by analyse-music, so the Pi needn't measure them
+        itself. A song is only updated if its file size still matches. Returns (new mtime, songs updated)."""
+        path = os.path.join(self.root, self.LEVELS_FILE)
+        try:
+            mtime = os.path.getmtime(path)
+        except OSError:
+            return last_mtime, 0
+        if mtime <= last_mtime:
+            return last_mtime, 0
+        found = {}
+        with open(path, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                p = line.rstrip("\n").split("\t")
+                if len(p) < 7 or p[0].startswith("#"):
+                    continue
+                try:
+                    lufs = float(p[1])
+                    shape = (float(p[2]), float(p[3]), float(p[4]), int(p[5])) if p[4] else None
+                    found[unicodedata.normalize("NFC", p[0])] = (lufs, shape, int(p[6]))
+                except ValueError:
+                    continue
+        con = connect()
+        root = self.root.rstrip("/") + "/"
+        n = 0
+        for row in con.execute("SELECT id, path, size, gain, end_s FROM tracks").fetchall():
+            if not row["path"].startswith(root):
+                continue
+            got = found.get(unicodedata.normalize("NFC", row["path"][len(root):]))
+            if got is None or got[2] != row["size"]:
+                continue
+            lufs, shape, _ = got
+            gain = max(-15.0, min(12.0, round(self.s.target_lufs - lufs, 2)))
+            lead, mix, end, fade = shape if shape else (None, None, -1.0, None)
+            if row["gain"] == gain and row["end_s"] == end:
+                continue
+            con.execute("UPDATE tracks SET gain = ?, lead_s = ?, mix_s = ?, end_s = ?, fade = ? WHERE id = ?",
+                        (gain, lead, mix, end, fade, row["id"]))
+            n += 1
         return mtime, n
 
     def vocal_counts(self):

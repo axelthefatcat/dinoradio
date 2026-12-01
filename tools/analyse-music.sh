@@ -1,0 +1,253 @@
+#!/bin/bash
+# Analyses a music library for Dino's Radio, on a Mac (Apple Silicon is quickest):
+#   1. the volume and the shape of every song (how loud it is, where the sound starts and ends, whether
+#      it fades out) - the same measurement the radio makes, but much faster, several songs at once;
+#   2. when the singing starts, by separating the vocals from the first 90 seconds with Demucs.
+#
+#   bash analyse-music.sh "/Volumes/music/Jukebox"
+#
+# Point it at the folder the radio plays (the NAS share, connected in Finder). It writes
+# dinoradio-levels.tsv and dinoradio-vocals.tsv into that folder as it goes; the radio reads them in by
+# itself. Stop it with Ctrl+C whenever you like; run it again to carry on, and after adding music to do
+# just the new songs.
+set -euo pipefail
+
+LIB="${1:-}"
+[ -n "$LIB" ] && [ -d "$LIB" ] || { echo "usage: bash $0 \"/path/to/the music folder\""; exit 1; }
+HOME_DIR="$HOME/dj-voice"
+VENV="$HOME_DIR/demucs-venv"
+mkdir -p "$HOME_DIR"
+export PATH="$HOME/.local/bin:$PATH"
+if ! command -v uv >/dev/null 2>&1; then
+  curl -LsSf https://astral.sh/uv/install.sh | sh
+fi
+if [ ! -f "$VENV/.ready" ]; then
+  echo "== Installing the analysis tools (Demucs, about 2 GB) - once"
+  uv venv --python 3.12 "$VENV"
+  VIRTUAL_ENV="$VENV" uv pip install "demucs>=4.1" imageio-ffmpeg numpy
+  touch "$VENV/.ready"
+fi
+export PYTORCH_ENABLE_MPS_FALLBACK=1
+caffeinate -i "$VENV/bin/python" - "$LIB" <<'PY'
+import concurrent.futures, os, re, subprocess, sys, time, unicodedata
+import numpy as np
+
+LIB = os.path.abspath(sys.argv[1])
+EXT = (".mp3", ".flac", ".m4a", ".ogg", ".opus", ".wav", ".aac", ".wma")
+RATE = 44100
+SECONDS = 90          # vocals almost always start within the first minute and a half
+
+
+def nfc(s):
+    return unicodedata.normalize("NFC", s)
+
+
+def songs_in(lib):
+    out = []
+    for folder, dirs, files in os.walk(lib):
+        dirs[:] = [d for d in dirs if not d.startswith((".", "@", "#"))]
+        for f in files:
+            if f.lower().endswith(EXT) and not f.startswith("._"):
+                full = os.path.join(folder, f)
+                try:
+                    out.append((nfc(os.path.relpath(full, lib)), full, str(os.path.getsize(full))))
+                except OSError:
+                    pass
+    return out
+
+
+def done_in(path, size_col):
+    done = {}
+    if os.path.exists(path):
+        for line in open(path, encoding="utf-8", errors="replace"):
+            p = line.rstrip("\n").split("\t")
+            if len(p) > size_col and not p[0].startswith("#"):
+                done[nfc(p[0])] = p[size_col]
+    return done
+
+
+def opened(path, header):
+    new = not os.path.exists(path)
+    f = open(path, "a", encoding="utf-8")
+    if new:
+        f.write(header + "\n")
+    return f
+
+
+def progress(count, total, started, label, what):
+    if count % 10 == 0 or count == total:
+        each = (time.time() - started) / count
+        print(f"  {count} of {total} - {each:.1f}s a song - about {(total - count) * each / 3600:.1f} hours to go"
+              f"   ({label[:55]}: {what})", flush=True)
+
+
+# ------------------------------------------------------------------ 1. volume and shape
+# (the same measurement as the radio's: copied from app/dinoradio/library.py)
+_FRAME = re.compile(r"\bt:\s*([\d.]+)\s+TARGET:\S+\s+LUFS\s+M:\s*(-?[\d.]+)")
+
+
+def song_shape(ffmpeg_log: str, loudness: float, fade_drop_db: float = 12.0):
+    """From ffmpeg's loudness readings (every 0.1 s, over the last 0.4 s), where the sound starts, where the
+    next song should come in, where the sound ends, and whether it fades out:
+    (lead_s, mix_s, end_s, fade) - or None if it can't tell."""
+    frames = [(float(t), float(m)) for t, m in _FRAME.findall(ffmpeg_log)]
+    if len(frames) < 50 or loudness < -60:
+        return None
+    on = [t for t, m in frames if m > loudness - 30]                 # anything that isn't near-silence
+    if not on:
+        return None
+    # each reading covers the 0.4 s before it, so the sound really starts a little before the first loud
+    # reading, and stops a little before the last one
+    lead = max(0.0, on[0] - 0.5)
+    end = max(lead + 1.0, on[-1] - 0.3)
+    full = [t for t, m in frames if m >= loudness - 6 and t <= end]  # still going at full strength
+    last_full = full[-1] if full else end
+    tail = end - last_full
+    fade = 0
+    mix = end
+    if tail >= 4:
+        # A long, quiet tail. A fade-out comes down gradually; a song that just has a quiet ending doesn't
+        # drop below the fade level until near the end - either way, bring the next song in once it's
+        # dropped well below the song's usual level, but never more than 20 seconds early.
+        below = loudness - fade_drop_db
+        last_above = max((t for t, m in frames if m >= below and t <= end), default=last_full)
+        if end - last_above >= 2:
+            fade = 1
+            mix = max(last_above - 0.2, end - 20)
+    return round(lead, 2), round(mix, 2), round(end, 2), fade
+
+
+def measure(full, ff):
+    r = subprocess.run([ff, "-hide_banner", "-nostats", "-v", "verbose", "-i", full, "-vn",
+                        "-af", "ebur128=framelog=verbose", "-f", "null", "-"], capture_output=True, timeout=600)
+    log = r.stderr.decode("utf-8", "replace")
+    m = re.findall(r"I:\s*(-?\d+(?:\.\d+)?)\s*LUFS", log)
+    if not m:
+        return None
+    lufs = float(m[-1])
+    return lufs, song_shape(log, lufs)
+
+
+def levels(ff):
+    out_path = os.path.join(LIB, "dinoradio-levels.tsv")
+    done = done_in(out_path, 6)
+    todo = [s for s in songs_in(LIB) if done.get(s[0]) != s[2]]
+    print(f"\n== 1. Volume and endings: {len(done)} songs already done, {len(todo)} to do", flush=True)
+    if not todo:
+        return
+    out = opened(out_path, "# Dino's Radio: loudness and shape. path<TAB>LUFS<TAB>start<TAB>next in<TAB>end<TAB>fades<TAB>size")
+    workers = max(2, (os.cpu_count() or 4) - 2)
+    started, count = time.time(), 0
+    with concurrent.futures.ThreadPoolExecutor(workers) as pool:
+        jobs = {pool.submit(measure, full, ff): (rel, size) for rel, full, size in todo}
+        for job in concurrent.futures.as_completed(jobs):
+            rel, size = jobs[job]
+            try:
+                got = job.result()
+            except Exception as e:
+                print(f"  skipped {rel}: {e}")
+                continue
+            if got is None:
+                continue
+            lufs, shape = got
+            cols = [f"{lufs:.1f}"] + ([f"{shape[0]}", f"{shape[1]}", f"{shape[2]}", str(shape[3])] if shape else ["", "", "", ""])
+            out.write("\t".join([rel] + cols + [size]) + "\n")
+            out.flush()
+            count += 1
+            progress(count, len(todo), started, rel, f"{lufs:.1f} LUFS" + (", fades out" if shape and shape[3] else ""))
+    out.close()
+
+
+# ------------------------------------------------------------------ 2. when the singing starts
+def decode(path, ff):
+    """The first SECONDS of a song as float32 stereo at 44.1 kHz."""
+    r = subprocess.run([ff, "-v", "error", "-nostdin", "-i", path, "-t", str(SECONDS), "-vn",
+                        "-f", "f32le", "-ac", "2", "-ar", str(RATE), "-"], capture_output=True)
+    if r.returncode != 0 or not r.stdout:
+        return None
+    return np.frombuffer(r.stdout, np.float32).reshape(-1, 2).T.copy()
+
+
+def vocal_start(vocals, mix, rate=RATE):
+    """When the separated vocals start (seconds), or None if the song is instrumental (so far).
+    Looks for the vocals rising to near their usual level and staying there for a moment, so stray
+    bits of other instruments left in the vocal track don't count."""
+    v = vocals.mean(0) if vocals.ndim == 2 else vocals
+    m = mix.mean(0) if mix.ndim == 2 else mix
+    hop = rate // 10
+    n = len(v) // hop
+    if n < 20:
+        return None
+    vdb = 20 * np.log10(np.sqrt((v[:n * hop].reshape(n, hop) ** 2).mean(1)) + 1e-9)
+    mdb = 20 * np.log10(np.sqrt((m[:n * hop].reshape(n, hop) ** 2).mean(1)) + 1e-9)
+    loud = np.percentile(vdb, 95)
+    if loud < np.percentile(mdb, 95) - 18 or loud < -45:
+        return None                                  # never really there: instrumental
+    on = vdb > loud - 15
+    for i in range(n - 12):
+        if on[i] and on[i:i + 12].sum() >= 8:        # 0.8 s of the next 1.2 s
+            return round(i / 10, 1)
+    return None
+
+
+def vocals(ff):
+    out_path = os.path.join(LIB, "dinoradio-vocals.tsv")
+    old = os.path.join(LIB, ".dinoradio-vocals.tsv")      # the name an earlier version used (hidden)
+    if os.path.exists(old) and not os.path.exists(out_path):
+        os.rename(old, out_path)
+    done = done_in(out_path, 2)
+    todo = [s for s in songs_in(LIB) if done.get(s[0]) != s[2]]
+    print(f"\n== 2. When the singing starts: {len(done)} songs already done, {len(todo)} to do", flush=True)
+    if not todo:
+        return
+    import torch
+    from demucs.pretrained import get_model
+    from demucs.apply import apply_model
+    model = get_model("htdemucs")
+    model.eval()
+    voc = model.sources.index("vocals")
+    device = "mps" if torch.backends.mps.is_available() else "cpu"
+    print(f"  separating on the {'Apple GPU' if device == 'mps' else 'CPU'}", flush=True)
+    out = opened(out_path, "# Dino's Radio: when the singing starts. path<TAB>seconds (blank = instrumental)<TAB>size")
+    started, count = time.time(), 0
+    for rel, full, size in todo:
+        try:
+            mix = decode(full, ff)
+            if mix is None or mix.shape[1] < RATE * 3:
+                result = ""
+            else:
+                ref = mix.mean(0)
+                x = torch.from_numpy((mix - ref.mean()) / (ref.std() + 1e-8))
+                with torch.no_grad():
+                    try:
+                        stems = apply_model(model, x[None], device=device, split=True, overlap=0.1, progress=False)
+                    except Exception as e:
+                        if device == "cpu":
+                            raise
+                        print(f"  (the Apple GPU didn't work: {e} - using the CPU)")
+                        device = "cpu"
+                        stems = apply_model(model, x[None], device=device, split=True, overlap=0.1, progress=False)
+                v = stems[0, voc].cpu().numpy() * float(ref.std()) + float(ref.mean())   # back to real level
+                t = vocal_start(v, mix)
+                result = "" if t is None else f"{t:.1f}"
+        except KeyboardInterrupt:
+            raise
+        except Exception as e:
+            print(f"  skipped {rel}: {e}")
+            continue
+        out.write(f"{rel}\t{result}\t{size}\n")
+        out.flush()
+        count += 1
+        progress(count, len(todo), started, rel, result + "s" if result else "instrumental")
+    out.close()
+
+
+try:
+    import imageio_ffmpeg
+    ff = imageio_ffmpeg.get_ffmpeg_exe()
+    levels(ff)
+    vocals(ff)
+    print("\nFinished.")
+except KeyboardInterrupt:
+    print("\nStopped - run it again to carry on where it left off.")
+PY

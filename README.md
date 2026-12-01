@@ -240,26 +240,10 @@ to 15 seconds early) and carries on into the intro. Instrumentals, and songs it 
 get the usual 2 seconds.
 
 Working out when the singing starts means separating the vocals from the music, which is far too
-slow for a Pi. So it's a one-off job for a faster computer: `tools/find-vocal-starts.sh`, for a
-Mac (Apple Silicon is quickest; anything that runs Python and PyTorch will do, slowly).
-
-1. Connect the NAS share in Finder so the music folder appears under `/Volumes`.
-2. In Terminal (with this project downloaded):
-
-   ```bash
-   bash tools/find-vocal-starts.sh "/Volumes/music/YourMusicFolder"
-   ```
-
-   Point it at the same folder the radio plays. The first run installs
-   [Demucs](https://github.com/adefossez/demucs) (about 2 GB). For each song it separates the
-   vocals from the first 90 seconds, at a few seconds a song on an Apple Silicon Mac.
-3. It writes `dinoradio-vocals.tsv` into the music folder as it goes, and the radio reads it in
-   by itself within a few minutes. There's nothing to copy across. It can be stopped with Ctrl+C
-   and run again to carry on; later runs only do new or changed songs.
-
-`dinoradio status` shows how many songs it knows about (**Vocal starts**). The log shows each
-timed link, e.g. *"DJ (timed to the vocals: starts 4.2s before the song)"*. Turn it off with
-`talk_up_intros = false` under `[dj]`.
+slow for a Pi. So it's done on a faster computer, by `tools/analyse-music.sh` (see
+[Analysing your music on a Mac](#analysing-your-music-on-a-mac)). `dinoradio status` shows how many
+songs it knows about (**Vocal starts**). The log shows each timed link, e.g. *"DJ (timed to the
+vocals: starts 4.2s before the song)"*. Turn it off with `talk_up_intros = false` under `[dj]`.
 
 ### Your own voice
 
@@ -283,6 +267,33 @@ EOF
 ```
 
 Only use voices you have the right to use: your own, or ones whose owners agreed.
+
+## Analysing your music on a Mac
+
+The Pi measures every song's volume and endings itself, but on a Pi 2 that takes days for a big
+library, and it can't work out when the singing starts at all. A Mac (Apple Silicon is quickest)
+can do both: the volume and endings several songs at a time, in hours, and the vocal starts by
+separating the vocals with [Demucs](https://github.com/adefossez/demucs), at a few seconds a song.
+
+The `tools` folder has everything. The easy way is to keep it on the NAS, next to the music:
+
+1. Copy `analyse-music.sh`, `Analyse new music.command` and `Remove Mac tools.command` into a
+   folder called `scripts` on the music share, next to the music folder (the launcher expects the
+   music in a folder called `Jukebox` beside it; edit it if yours is named differently).
+2. Connect the share in Finder on the Mac and double-click **Analyse new music.command**.
+   The first run installs Demucs (about 2 GB, in `~/dj-voice` on the Mac).
+3. It writes `dinoradio-levels.tsv` (volume and endings) and `dinoradio-vocals.tsv` (when the
+   singing starts) into the music folder as it goes. The radio reads them in by itself within a
+   few minutes, and measures anything they don't cover in the usual way. A measurement is only
+   used if the file's size still matches, so a replaced song gets measured again.
+
+Run it again after adding music: it only does new or changed songs. Ctrl+C stops it at any point,
+and the next run carries on. Without the launcher:
+`bash analyse-music.sh "/Volumes/music/Jukebox"`.
+
+**Housekeeping:** **Remove Mac tools.command** lists what the tools installed on the Mac, with
+sizes, and asks before removing each group. Trained voices and recordings are kept unless you say
+otherwise, and nothing on the NAS is touched.
 
 ## Day to day
 

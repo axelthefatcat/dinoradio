@@ -67,6 +67,7 @@ class Brain:
         self.plan = collections.deque()  # songs chosen in advance: {"row", "talk", "back", "prev_id", "ident"}
         self.plan_lock = threading.RLock()
         self.vocals_mtime = 0.0
+        self.levels_mtime = 0.0
         self._load_live()
         self.silent_for = 0             # songs since the DJ last actually spoke
         self.weather_line = None        # (text, when) - waiting to be voiced / said
@@ -669,7 +670,12 @@ class Brain:
                 if n:
                     self.picker.invalidate()
                     log.info("styles read for %d songs", n)
-                # when the singing starts, from find-vocal-starts (run on a Mac or PC)
+                # loudness and endings measured by analyse-music (run on a Mac or PC)
+                self.levels_mtime, n = self.lib.import_levels(self.levels_mtime)
+                if n:
+                    self.picker.invalidate()
+                    log.info("volume and endings read for %d songs (measured on another computer)", n)
+                # when the singing starts, from analyse-music (run on a Mac or PC)
                 self.vocals_mtime, n = self.lib.import_vocal_starts(self.vocals_mtime)
                 if n:
                     self.picker.invalidate()
