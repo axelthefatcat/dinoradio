@@ -253,7 +253,7 @@ Mac (Apple Silicon is quickest; anything that runs Python and PyTorch will do, s
    Point it at the same folder the radio plays. The first run installs
    [Demucs](https://github.com/adefossez/demucs) (about 2 GB). For each song it separates the
    vocals from the first 90 seconds, at a few seconds a song on an Apple Silicon Mac.
-3. It writes `.dinoradio-vocals.tsv` into the music folder as it goes, and the radio reads it in
+3. It writes `dinoradio-vocals.tsv` into the music folder as it goes, and the radio reads it in
    by itself within a few minutes. There's nothing to copy across. It can be stopped with Ctrl+C
    and run again to carry on; later runs only do new or changed songs.
 

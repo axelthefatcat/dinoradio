@@ -270,15 +270,20 @@ class Library:
                 log.info("reading styles from the comment tags: %d songs done", done)
         return done
 
-    VOCALS_FILE = ".dinoradio-vocals.tsv"     # written into the music folder by find-vocal-starts (on a Mac/PC)
+    VOCALS_FILES = ("dinoradio-vocals.tsv", ".dinoradio-vocals.tsv")   # written into the music folder by
+                                                                        # find-vocal-starts (on a Mac/PC)
 
     def import_vocal_starts(self, last_mtime=0.0):
         """Reads when the singing starts in each song, from the file find-vocal-starts writes into the music
         folder. Returns (new mtime, songs updated); does nothing if the file hasn't changed."""
-        path = os.path.join(self.root, self.VOCALS_FILE)
-        try:
-            mtime = os.path.getmtime(path)
-        except OSError:
+        for name in self.VOCALS_FILES:
+            path = os.path.join(self.root, name)
+            try:
+                mtime = os.path.getmtime(path)
+                break
+            except OSError:
+                continue
+        else:
             return last_mtime, 0
         if mtime <= last_mtime:
             return last_mtime, 0

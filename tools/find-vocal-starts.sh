@@ -6,7 +6,7 @@
 #   bash find-vocal-starts.sh "/Volumes/music/Jukebox"
 #
 # Point it at the same music folder the radio plays (the NAS share, connected in Finder). It writes
-# .dinoradio-vocals.tsv into that folder as it goes, and the radio reads it in by itself.
+# dinoradio-vocals.tsv into that folder as it goes, and the radio reads it in by itself.
 # Stop it with Ctrl+C whenever you like; run it again to carry on (and later, to do new songs only).
 set -euo pipefail
 
@@ -31,7 +31,10 @@ import os, subprocess, sys, time, unicodedata
 import numpy as np
 
 LIB = os.path.abspath(sys.argv[1])
-OUT = os.path.join(LIB, ".dinoradio-vocals.tsv")
+OUT = os.path.join(LIB, "dinoradio-vocals.tsv")
+OLD = os.path.join(LIB, ".dinoradio-vocals.tsv")      # the name earlier versions used (hidden)
+if os.path.exists(OLD) and not os.path.exists(OUT):
+    os.rename(OLD, OUT)
 EXT = (".mp3", ".flac", ".m4a", ".ogg", ".opus", ".wav", ".aac", ".wma")
 SECONDS = 90          # vocals almost always start within the first minute and a half
 RATE = 44100
