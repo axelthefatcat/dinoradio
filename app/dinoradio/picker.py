@@ -13,13 +13,32 @@ log = logging.getLogger("picker")
 GROUPS = ("top10", "chart", "other")
 NO_GENRE = "(no genre)"
 _GENRE_SPLIT = re.compile(r"\s*[;/|,]\s*")
+# Genres whose names contain a separator (Discogs uses these) - kept whole rather than split up
+_WHOLE_GENRES = [(re.compile(r"folk\s*,\s*world\s*,?\s*(?:&|and)\s*country", re.I), "Folk, World & Country"),
+                 (re.compile(r"funk\s*/\s*soul", re.I), "Funk / Soul")]
+
+
+def split_genres(raw) -> list:
+    """'Rock; Folk, World, & Country' -> ['Rock', 'Folk, World & Country'] (as written, tidied)."""
+    text, kept = raw or "", []
+    for pattern, name in _WHOLE_GENRES:
+        def keep(_m, name=name):
+            kept.append(name)
+            return f"\x00{len(kept) - 1}\x00"
+        text = pattern.sub(keep, text)
+    out = []
+    for part in _GENRE_SPLIT.split(text):
+        part = re.sub(r"\x00(\d+)\x00", lambda m: kept[int(m.group(1))], part).strip()
+        if part:
+            out.append(part)
+    return out
 _CHRISTMAS = re.compile(r"christmas|xmas|santa|jingle bell|mistletoe|sleigh ride|rudolph", re.I)
 
 
 def genre_keys(raw) -> list:
     """'Pop/Rock; Soul' -> ['pop', 'rock', 'soul'] (lower case, tidy), or [] for no genre."""
     out = []
-    for g in _GENRE_SPLIT.split(raw or ""):
+    for g in split_genres(raw):
         k = re.sub(r"[^\w&+']+", " ", g.lower()).strip()
         if k and k not in out:
             out.append(k)
@@ -142,7 +161,7 @@ class Picker:
         groups = {g: 0 for g in GROUPS}
         for t in self._tracks():
             groups[self.group_of(t)] += 1
-            raws = [g.strip() for g in _GENRE_SPLIT.split(t["genre"] or "") if g.strip()]
+            raws = split_genres(t["genre"])
             keys = genre_keys(t["genre"]) or [NO_GENRE]
             for k in keys:
                 counts[k] = counts.get(k, 0) + 1
