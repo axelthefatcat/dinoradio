@@ -75,16 +75,67 @@ def song_shape(ffmpeg_log: str, loudness: float, fade_drop_db: float = 12.0):
     return round(lead, 2), round(mix, 2), round(end, 2), fade
 
 
-def read_comment(path: str) -> str:
-    """The comment tag, whatever the file type ('' if none). Where the styles are kept."""
+def _year_of(value) -> int:
+    m = re.search(r"\b(19\d\d|20\d\d)\b", str(value or ""))
+    return int(m.group(1)) if m else 0
+
+
+def read_year(tags) -> int:
+    """The song's year from its tags: the original release date if there is one (so a 1983 song on a 2009
+    remaster counts as 1983), otherwise the date. 0 if none."""
+    if not tags:
+        return 0
+    try:
+        if hasattr(tags, "getall"):                                   # ID3
+            for frame in ("TDOR", "TORY", "TXXX:ORIGINALDATE", "TXXX:originaldate", "TXXX:ORIGINALYEAR",
+                          "TDRC", "TYER", "TDAT"):
+                for f in tags.getall(frame):
+                    y = _year_of(f.text[0] if getattr(f, "text", None) else f)
+                    if y:
+                        return y
+            return 0
+        for key in ("originaldate", "ORIGINALDATE", "originalyear", "ORIGINALYEAR",
+                    "----:com.apple.iTunes:ORIGINALDATE", "----:com.apple.iTunes:originaldate",
+                    "date", "DATE", "year", "YEAR", "\xa9day", "WM/OriginalReleaseYear", "WM/Year"):
+            try:
+                v = tags.get(key) if hasattr(tags, "get") else None
+            except Exception:
+                v = None
+            if v:
+                v = v[0] if isinstance(v, (list, tuple)) else v
+                if isinstance(v, bytes):
+                    v = v.decode("utf-8", "replace")
+                y = _year_of(v)
+                if y:
+                    return y
+    except Exception:
+        pass
+    return 0
+
+
+def _open_tags(path):
     if mutagen is None:
-        return ""
+        return None
     try:
         f = mutagen.File(path)
     except Exception as e:
         log.debug("tags unreadable %s: %s", path, e)
-        return ""
-    tags = getattr(f, "tags", None) if f is not None else None
+        return None
+    return getattr(f, "tags", None) if f is not None else None
+
+
+def read_extra(path: str):
+    """(comment, year) from a file's tags - the bits the quick tag reader doesn't cover."""
+    tags = _open_tags(path)
+    return _comment_of(tags), read_year(tags)
+
+
+def read_comment(path: str) -> str:
+    return _comment_of(_open_tags(path))
+
+
+def _comment_of(tags) -> str:
+    """The comment tag, whatever the file type ('' if none). Where the styles are kept."""
     if not tags:
         return ""
     try:
@@ -148,8 +199,9 @@ def read_tags(path: str, target_lufs: float):
         a, t = names.from_filename(path)
         artist = artist or a
         title = title or t
+    comment, year = read_extra(path)
     return dict(artist=artist, title=title, album=album, genre=genre, duration=duration, gain=gain,
-                styles=styles_from_comment(read_comment(path)))
+                styles=styles_from_comment(comment), year=year)
 
 
 class Library:
@@ -233,15 +285,15 @@ class Library:
             key = names.chart_key(t["artist"], t["title"])
             if old is None:
                 con.execute("""INSERT INTO tracks(path, folder, size, mtime, artist, title, album, genre, duration,
-                               chart_key, gain, added, styles) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                               chart_key, gain, added, styles, year) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                             (path, folder, st.st_size, st.st_mtime, t["artist"], t["title"], t["album"], t["genre"],
-                             t["duration"], key, t["gain"], time.time(), t["styles"]))
+                             t["duration"], key, t["gain"], time.time(), t["styles"], t["year"]))
                 added += 1
             else:
                 con.execute("""UPDATE tracks SET size=?, mtime=?, artist=?, title=?, album=?, genre=?, duration=?,
-                               chart_key=?, gain=?, styles=? WHERE id=?""",
+                               chart_key=?, gain=?, styles=?, year=? WHERE id=?""",
                             (st.st_size, st.st_mtime, t["artist"], t["title"], t["album"], t["genre"], t["duration"],
-                             key, t["gain"], t["styles"], old["id"]))
+                             key, t["gain"], t["styles"], t["year"], old["id"]))
                 changed += 1
         removed = 0
         for path, r in rows.items():
@@ -255,7 +307,8 @@ class Library:
         con = connect()
         done = 0
         while stop is None or not stop.is_set():
-            rows = con.execute("SELECT id, path FROM tracks WHERE styles IS NULL LIMIT ?", (batch,)).fetchall()
+            rows = con.execute("SELECT id, path FROM tracks WHERE styles IS NULL OR year IS NULL LIMIT ?",
+                               (batch,)).fetchall()
             if not rows:
                 break
             for r in rows:
@@ -263,11 +316,12 @@ class Library:
                     return done
                 if not os.path.exists(r["path"]):
                     return done            # the music folder has probably gone away - try again later
-                styles = styles_from_comment(read_comment(r["path"]))
-                con.execute("UPDATE tracks SET styles = ? WHERE id = ?", (styles, r["id"]))
+                comment, year = read_extra(r["path"])
+                con.execute("UPDATE tracks SET styles = ?, year = ? WHERE id = ?",
+                            (styles_from_comment(comment), year, r["id"]))
                 done += 1
             if done % 1000 < batch:
-                log.info("reading styles from the comment tags: %d songs done", done)
+                log.info("reading styles and years from the tags: %d songs done", done)
         return done
 
     VOCALS_FILES = ("dinoradio-vocals.tsv", ".dinoradio-vocals.tsv")   # written into the music folder by

@@ -58,6 +58,8 @@ def connect() -> sqlite3.Connection:
                 con.execute(f"ALTER TABLE tracks ADD COLUMN {col} REAL")
         if "fade" not in cols:                             # 1 = fades out, 0 = ends sharply
             con.execute("ALTER TABLE tracks ADD COLUMN fade INTEGER")
+        if "year" not in cols:        # the year from the file's tags (original release date if it has one);
+            con.execute("ALTER TABLE tracks ADD COLUMN year INTEGER")     # 0 = none, NULL = not read yet
         if "vocal_s" not in cols:     # when the singing starts (seconds), -1 = instrumental, NULL = not known
             con.execute("ALTER TABLE tracks ADD COLUMN vocal_s REAL")
         _local.con = con

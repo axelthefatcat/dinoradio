@@ -26,8 +26,8 @@ browser, VLC, or any internet-radio player.
 - **Voiced ahead of time.** The next 6 songs are chosen in advance and the DJ's lines are voiced
   in the background, so the music never waits for a voice. Clips are kept, so slow,
   high-quality voices work even on a Raspberry Pi 2. See [The DJ](#the-dj).
-- **Change the mix from your phone.** The status page has a **Mix** panel: choose genres and
-  styles (or exclude them), and whether to play top 10 hits, other chart hits and/or album
+- **Change the mix from your phone.** The status page has a **Mix** panel: choose decades, genres
+  and styles (or exclude them), and whether to play top 10 hits, other chart hits and/or album
   tracks. The change starts straight after the next song, without cutting off a DJ link. See
   [Changing the mix](#changing-the-mix).
 - **The weather, once an hour.** At a random time each hour (7am–10pm by default) the DJ reads
@@ -104,6 +104,7 @@ at its next check (within 15 minutes), or straight away with `dinoradio rescan`.
 | **Artist** and **Title** | Artist, Title | The DJ's introductions and the chart lookups. Without them, the file name is used: `Artist - Title.mp3`. | `Frankie Goes to Hollywood` / `Relax` |
 | **Genres** | Genre | The Genres list in the Mix panel. | `Electronic; Pop` |
 | **Styles** | Comment | The Styles list in the Mix panel. | `Synth-pop; Hi NRG` |
+| **Year** | Original release date, else Date | The Decades buttons in the Mix panel, for songs the chart lookups have no year for. | `1983` |
 | Album | Album | Spotting Christmas albums. | |
 | Volume | ReplayGain (optional) | Used for levelling if present; otherwise the radio measures each track itself. | |
 
@@ -122,6 +123,12 @@ When the radio is updated to a version that reads styles, it reads the comment t
 existing library once, in the background, while it plays. The Mix panel shows how many songs
 are left.
 
+**Years** come first from the chart lookups (the original release year on Wikipedia, which
+isn't fooled by remasters or compilations), and otherwise from the file. In the file, an
+**original release date** tag is used in preference to the plain date, so a 1983 song on a 2009
+remaster counts as 1983. MusicBrainz Picard writes this tag (`originaldate`), and Mp3tag can
+too (`ORIGINALYEAR` or ID3's `TDOR`). Songs with no year at all are listed as "Year unknown".
+
 **Christmas songs** are recognised from "Christmas", "Xmas", "Santa", "Jingle Bell" and similar
 words in the genre, style, title or album. They play in December only; the `christmas_songs`
 setting under `[music]` can be `"december"`, `"always"` or `"never"`.
@@ -137,10 +144,12 @@ Open the status page (`http://<the Pi>:8080`) on any phone or computer on your n
 - **Play:** top 10 hits, other chart hits, and album tracks & unknown. Switch any of them off;
   the ones left keep the usual ratio between them (e.g. with album tracks off, 50 : 35 becomes
   59% : 41%).
+- **Decades:** every decade in your library, with how many songs are from each. Pick one or
+  several (60s + 70s, say); none picked means all of them.
 - **Genres:** the genres in your library, most common first, with how many songs have each. Type
   in the search box to find rarer ones.
-- **Styles:** the styles from the comment tags. When genres are chosen, only the styles found in
-  those genres are listed.
+- **Styles:** the styles from the comment tags. When genres or decades are chosen, only the styles
+  found in those songs are listed.
 
 Click a genre or style to cycle it through three states: **pink** = play only these, **red and
 crossed out** = never play, **plain** = no effect. Within a list, any of the pink ones counts

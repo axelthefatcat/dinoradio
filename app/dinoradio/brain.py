@@ -211,8 +211,9 @@ class Brain:
             with open(self.LIVE_FILE) as f:
                 d = json.load(f)
             self.picker.set_live(d.get("genres") or [], d.get("groups") or list(PICKER_GROUPS), d.get("styles") or [],
-                                 d.get("not_genres") or [], d.get("not_styles") or [])
-            if any(d.get(k) for k in ("genres", "styles", "not_genres", "not_styles")) or len(self.picker.live["groups"]) < 3:
+                                 d.get("not_genres") or [], d.get("not_styles") or [], d.get("decades") or [])
+            if any(d.get(k) for k in ("genres", "styles", "not_genres", "not_styles", "decades")) \
+                    or len(self.picker.live["groups"]) < 3:
                 log.info("mix from the web page: %s", self._live_text())
         except (OSError, ValueError):
             pass
@@ -221,13 +222,16 @@ class Brain:
         lv = self.picker.live
         names = {"top10": "top 10 hits", "chart": "other chart hits", "other": "album tracks"}
         groups = "everything" if len(lv["groups"]) == 3 else " + ".join(names[g] for g in lv["groups"])
+        if lv.get("decades"):
+            groups += " from the " + ", ".join(("year unknown" if d == "unknown" else
+                                                 (f"{d[2:]}s" if d < "2000" else f"{d}s")) for d in lv["decades"])
         genres = "all genres" if not lv["genres"] else ", ".join(lv["genres"])
         styles = (", styles: " + ", ".join(lv["styles"])) if lv.get("styles") else ""
         nots = (lv.get("not_genres") or []) + (lv.get("not_styles") or [])
         nots = (", not: " + ", ".join(nots)) if nots else ""
         return f"{groups}, {genres}{styles}{nots}"
 
-    def set_live(self, genres, groups, styles=(), not_genres=(), not_styles=()):
+    def set_live(self, genres, groups, styles=(), not_genres=(), not_styles=(), decades=()):
         """New genres / mix from the web page. What's playing and the song already queued after it carry on
         as they are; planned songs that no longer fit are swapped for ones that do."""
         groups = [g for g in PICKER_GROUPS if g in (groups or [])]
@@ -235,13 +239,14 @@ class Brain:
         styles = sorted({str(g).strip().lower() for g in (styles or []) if str(g).strip()})
         not_genres = sorted({str(g).strip().lower() for g in (not_genres or []) if str(g).strip()} - set(genres))
         not_styles = sorted({str(g).strip().lower() for g in (not_styles or []) if str(g).strip()} - set(styles))
+        decades = sorted({str(d).strip() for d in (decades or []) if str(d).strip()})
         if not groups:
             return False, "Choose at least one of top 10 hits, other chart hits or album tracks."
-        n = self.picker.count_matching(genres, groups, styles, not_genres, not_styles)
+        n = self.picker.count_matching(genres, groups, styles, not_genres, not_styles, decades)
         if n == 0:
             return False, "No songs in the library fit that - nothing changed."
         with self.plan_lock:
-            self.picker.set_live(genres, groups, styles, not_genres, not_styles)
+            self.picker.set_live(genres, groups, styles, not_genres, not_styles, decades)
             tmp = self.LIVE_FILE + ".part"
             with open(tmp, "w") as f:
                 json.dump(self.picker.live, f)
@@ -264,13 +269,15 @@ class Brain:
             msg += " That's only a few songs, so repeats will come round sooner than usual."
         return True, msg
 
-    def live_info(self, genres=None, groups=None):
-        cat = self.picker.catalogue(genres=genres, groups=groups)
+    def live_info(self, genres=None, groups=None, decades=None):
+        cat = self.picker.catalogue(genres=genres, groups=groups, decades=decades)
         lv = self.picker.live
         return {"genres": cat["genres"], "styles": cat["styles"], "styles_unread": cat["styles_unread"],
+                "decades": cat["decades"],
                 "groups": cat["groups"], "chosen": lv,
                 "matching": self.picker.count_matching(lv["genres"], lv["groups"], lv.get("styles") or [],
-                                                       lv.get("not_genres") or [], lv.get("not_styles") or []),
+                                                       lv.get("not_genres") or [], lv.get("not_styles") or [],
+                                                       lv.get("decades") or []),
                 "ratio": {"top10": self.s.top10_percent, "chart": self.s.chart_percent,
                           "other": self.s.other_percent}}
 
@@ -669,7 +676,7 @@ class Brain:
                 n = self.lib.read_missing_styles(stop=self.stop)
                 if n:
                     self.picker.invalidate()
-                    log.info("styles read for %d songs", n)
+                    log.info("styles and years read for %d songs", n)
                 # loudness and endings measured by analyse-music (run on a Mac or PC)
                 self.levels_mtime, n = self.lib.import_levels(self.levels_mtime)
                 if n:

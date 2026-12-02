@@ -49,6 +49,13 @@ def genre_keys(raw) -> tuple:
     return tuple(out)
 
 
+def decade_of(row) -> str:
+    """'1980' for a song from the 80s - from the chart lookup's release year, else the file's year tag;
+    'unknown' if neither."""
+    y = row["year"] or row["tag_year"]
+    return str(y // 10 * 10) if y and 1900 <= y < 2100 else "unknown"
+
+
 @functools.lru_cache(maxsize=50000)
 def style_keys(raw) -> tuple:
     """Styles are kept in the comment tag, separated by semicolons: 'Synth-pop; New Wave'."""
@@ -65,13 +72,15 @@ class Picker:
         self.s = settings
         self.rng = rng
         # Changed on the fly from the web page: which genres (empty = all) and which groups play.
-        self.live = {"genres": [], "styles": [], "groups": list(GROUPS), "not_genres": [], "not_styles": []}
+        self.live = {"genres": [], "styles": [], "groups": list(GROUPS), "not_genres": [], "not_styles": [],
+                     "decades": []}
         self.ignoring_live = False
 
-    def set_live(self, genres, groups, styles=(), not_genres=(), not_styles=()):
+    def set_live(self, genres, groups, styles=(), not_genres=(), not_styles=(), decades=()):
         self.live = {"genres": sorted({g for g in genres if g}), "styles": sorted({g for g in styles if g}),
                      "groups": [g for g in GROUPS if g in groups],
-                     "not_genres": sorted({g for g in not_genres if g}), "not_styles": sorted({g for g in not_styles if g})}
+                     "not_genres": sorted({g for g in not_genres if g}), "not_styles": sorted({g for g in not_styles if g}),
+                     "decades": sorted({str(d) for d in decades if d})}
 
     def live_matches(self, row) -> bool:
         """Does a song fit the genres and groups chosen on the web page?"""
@@ -79,6 +88,8 @@ class Picker:
 
     def _fits(self, row, live) -> bool:
         if self.group_of(row) not in live["groups"]:
+            return False
+        if live.get("decades") and decade_of(row) not in live["decades"]:
             return False
         # anything excluded never plays
         no = live.get("not_genres") or []
@@ -132,7 +143,7 @@ class Picker:
             return cache[2]
         rows = connect().execute(
             """SELECT t.id, t.path, t.artist, t.title, t.album, t.genre, t.styles, t.duration, t.chart_key, t.gain,
-                      t.lead_s, t.mix_s, t.end_s, t.fade, t.vocal_s,
+                      t.lead_s, t.mix_s, t.end_s, t.fade, t.vocal_s, t.year AS tag_year,
                       c.country, c.position, c.year
                FROM tracks t LEFT JOIN charts c ON c.key = t.chart_key""").fetchall()
         christmas_ok = self._christmas_allowed()
@@ -204,18 +215,22 @@ class Picker:
                     return choice
         return None
 
-    def catalogue(self, genres=None, groups=None):
+    def catalogue(self, genres=None, groups=None, decades=None):
         """For the web page: every genre with how many songs have it, how many songs are in each group, and the
         styles - only those found among songs of the given genres/groups (all of them when none are given)."""
         style_filter = None
-        if genres or groups:
+        if genres or groups or decades:
             style_filter = {"genres": sorted(set(genres or [])), "styles": [],
-                            "groups": [g for g in GROUPS if g in (groups or GROUPS)]}
+                            "groups": [g for g in GROUPS if g in (groups or GROUPS)],
+                            "decades": sorted({str(d) for d in decades or []})}
         names_seen, counts = {}, {}
         snames, scounts, unread = {}, {}, 0
         groups = {g: 0 for g in GROUPS}
+        decades = {}
         for t in self._tracks():
             groups[self.group_of(t)] += 1
+            d = decade_of(t)
+            decades[d] = decades.get(d, 0) + 1
             if t["styles"] is None:
                 unread += 1
             elif style_filter is not None and not self._fits(t, style_filter):
@@ -247,12 +262,14 @@ class Picker:
             sp = snames.get(k)
             styles.append({"key": k, "name": max(sp, key=sp.get) if sp else "(No style)", "count": n})
         styles.sort(key=lambda g: (-g["count"], g["name"].lower()))
-        return {"genres": genres, "styles": styles, "groups": groups, "styles_unread": unread}
+        decade_list = [{"key": d, "name": (f"{d[2:]}s" if d < "2000" else f"{d}s") if d != "unknown" else "Year unknown",
+                        "count": n} for d, n in sorted(decades.items(), key=lambda kv: (kv[0] == "unknown", kv[0]))]
+        return {"genres": genres, "styles": styles, "groups": groups, "styles_unread": unread, "decades": decade_list}
 
-    def count_matching(self, genres, groups, styles=(), not_genres=(), not_styles=()):
+    def count_matching(self, genres, groups, styles=(), not_genres=(), not_styles=(), decades=()):
         saved = self.live
         try:
-            self.set_live(genres, groups, styles, not_genres, not_styles)
+            self.set_live(genres, groups, styles, not_genres, not_styles, decades)
             return sum(1 for t in self._tracks() if self.live_matches(t))
         finally:
             self.live = saved
