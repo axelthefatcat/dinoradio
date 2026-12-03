@@ -383,7 +383,7 @@ If the stick isn't plugged in, the nightly backup is skipped, and the status sho
 than quietly filling the SD card. A few standby tracks are also kept on the SD card in case
 the stick is ever missing.
 
-## Listening on an Amazon Echo
+## Listening away from home and on an Amazon Echo
 
 An Echo needs an **HTTPS** address for a stream. Put a reverse proxy in front of the Pi's
 Icecast. A Synology NAS can do this in **Control Panel › Login Portal › Advanced › Reverse
@@ -391,6 +391,12 @@ Proxy**, sending `https://radio.your-domain` to `http://<the Pi>:8000`. Then use
 `https://radio.your-domain/<stream mount>` as the stream URL in a simple Alexa skill (an
 AudioPlayer skill that plays one stream). There's a step-by-step guide, with the skill code, at
 [echo-home-stream](https://github.com/axelthefatcat/echo-home-stream).
+
+The same `https://radio.your-domain/<stream mount>` address works anywhere: in a phone's browser,
+in VLC, or in any internet-radio app that takes a stream address. Each listener uses about
+0.2 Mbit/s of your home upload at 192 kbps. The status page shows how many people are listening
+and on what; those coming through the reverse proxy all show as "via the NAS", because that's where
+they reach the Pi from.
 
 The stream mount (`radio-…`) is random and works like a password, so keep it private. The
 installer hides it from Icecast's public status pages. Don't put the status page (port 8080) on
@@ -422,6 +428,8 @@ the internet: it has no login, it can change the mix, and it's meant for your ho
 - **Voices:** Piper, one process per presenter, voicing a queue of lines in the background.
 - **Data:** a SQLite database holds the library, charts and history.
 - **Services:** one systemd service runs the radio; `install.sh` sets everything up.
+- **On a Mac (optional):** `tools/analyse-music.sh` measures loudness and endings in parallel and finds
+  vocal starts with Demucs, writing results files the radio reads.
 
 Chart data comes from Wikipedia (CC BY-SA). Weather data comes from Open-Meteo (CC BY 4.0). The
 DJ voices come from the [Piper voices collection](https://huggingface.co/rhasspy/piper-voices)
