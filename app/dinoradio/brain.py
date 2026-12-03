@@ -17,7 +17,7 @@ import time
 
 from mutagen.mp3 import MP3
 
-from . import backup, config, names, voices, webui
+from . import backup, config, listeners, names, voices, webui
 from .charts import Charts
 from .db import connect
 from .dj import DJ
@@ -64,6 +64,7 @@ class Brain:
         self.last_presenter = None      # who presented the last song (for handovers)
         self.reminded = set()           # (end of turn, minutes) reminders already given
         self.voices.filler = self._lines_to_voice_ahead
+        self.listeners = listeners.Listeners(settings, self.stop)
         self.plan = collections.deque()  # songs chosen in advance: {"row", "talk", "back", "prev_id", "ident"}
         self.plan_lock = threading.RLock()
         self.vocals_mtime = 0.0
@@ -105,6 +106,7 @@ class Brain:
         threading.Thread(target=self._prepare_standby_voice, daemon=True, name="standby-voice").start()
         if self.dj.available:
             threading.Thread(target=self._keep_running, args=(self.voices.run,), daemon=True, name="voices").start()
+        threading.Thread(target=self._keep_running, args=(self.listeners.run,), daemon=True, name="listeners").start()
         for target in (self._dj_loop, self._health_loop, self._scan_loop, self._charts_loop, self._levelling_loop,
                        self._backup_loop, self._control_server):
             threading.Thread(target=self._keep_running, args=(target,), daemon=True, name=target.__name__).start()
@@ -764,6 +766,7 @@ class Brain:
             "mix": self._live_text(),
             "voiced_ahead": self._ahead_text() if self.dj.available else None,
             "coming_up": [self._coming(p) for p in list(self.plan)],
+            "listeners": self.listeners.status(),
             "standby_tracks": len(config.standby_tracks(self.s)),
             "standby_messages": len(self._standby_messages()),
             "backup": self.backup_message,

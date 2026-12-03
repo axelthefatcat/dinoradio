@@ -360,6 +360,13 @@ if [ $CONFIGURE -eq 1 ]; then
   echo "Icecast admin page: http://$(hostname).local:8000/admin/   user: admin   password: $ICE_ADMIN" > "$ETC/icecast-admin.txt"
   chmod 600 "$ETC/icecast-admin.txt"
 fi
+# The radio reads the listener list from Icecast's admin pages: leave it a copy of the admin password,
+# readable by the radio's own user only
+ADMIN_NOW=$(sed -n 's|.*<admin-password>\([^<]*\)</admin-password>.*|\1|p' "$ICE" | head -1)
+if [ -n "$ADMIN_NOW" ]; then
+  printf '%s\n' "$ADMIN_NOW" > "$ETC/icecast-admin.pass"
+  chown root:"$USER_NAME" "$ETC/icecast-admin.pass"; chmod 640 "$ETC/icecast-admin.pass"
+fi
 # Keep the stream's address off Icecast's public status pages (it works like a password)
 S_MOUNT_NAME=$(sed -n 's/^stream_mount *= *"\([^"]*\)".*/\1/p' "$ETC/settings.toml" | head -1)
 python3 - "$ICE" "$S_MOUNT_NAME" <<'PYEOF'

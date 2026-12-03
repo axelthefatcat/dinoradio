@@ -66,6 +66,11 @@ def show_status():
         print(f"  Endings         {lv['shaped']} of {lv['total']} tracks measured (fades and sharp endings)")
     if lv.get("vocals_known") or lv.get("instrumental"):
         print(f"  Vocal starts    {lv['vocals_known']} songs known ({lv['instrumental']} instrumental)")
+    L = st.get("listeners") or {}
+    if L:
+        print(f"  Listeners       " + (L["message"] if L.get("message") else f"{L['count']} now (most today: {L['peak_today']})"))
+        for l in L.get("list", []):
+            print(f"                    {l['who']}{', ' + l['where'] if l['where'] else ''} - {l['minutes']} min")
     if st.get("mix"):
         print(f"  Mix             {st['mix']}")
     if st.get("presenter"):

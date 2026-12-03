@@ -248,6 +248,7 @@ PAGE = r"""<!DOCTYPE html>
         <div>Library</div><div id="library"></div>
         <div>Chart positions</div><div><span id="charts"></span><div class="bar"><i id="chartsBar"></i></div></div>
         <div>Levelling</div><div><span id="levelling"></span><div class="bar"><i id="levelBar"></i></div></div>
+        <div>Listeners</div><div id="listeners"></div>
         <div>Mix</div><div id="mixNow"></div>
         <div>Presenter</div><div id="presenter"></div>
         <div>DJ</div><div id="dj"></div>
@@ -438,6 +439,11 @@ async function refresh() {
     $("dj").textContent = s.dj;
     $("presenter").textContent = s.presenter || "—";
     $("mixNow").textContent = s.mix || "—";
+    const L = s.listeners || {};
+    $("listeners").innerHTML = L.message ? esc(L.message) :
+      `${L.count || 0} now · most today ${L.peak_today || 0}` +
+      (L.list || []).map(l => `<div class="muted" style="font-size:13px">${esc(l.who)}${l.where ? ", " + esc(l.where) : ""} · ` +
+        `${l.minutes < 120 ? l.minutes + " min" : (l.minutes / 60).toFixed(1) + " h"}</div>`).join("");
     $("ahead").textContent = s.voiced_ahead || "—";
     const cu = s.coming_up || [];
     $("comingBox").hidden = !cu.length;

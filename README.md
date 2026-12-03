@@ -50,7 +50,8 @@ browser, VLC, or any internet-radio player.
 - **Looks after itself.** It checks for new or changed music every 15 minutes and checks every
   file once a night. It starts by itself when the Pi powers up.
 - **Status page** at `http://<the Pi>:8080`: what's on now and next, what the DJ will say, who's
-  presenting, the mix, progress, recently played, a **Listen** button and the live log.
+  presenting, the mix, **who's listening** (how many, on what, and for how long), progress,
+  recently played, a **Listen** button and the live log.
 - **Nightly backup** to a USB stick. Rebuilding the Pi restores everything, including its fixed
   IP address, with no rescan of your library.
 
@@ -402,6 +403,8 @@ the internet: it has no login, it can change the mix, and it's meant for your ho
 | Status says **STANDBY** | The Pi can't read the music. Check the NAS is on, then `dinoradio log`. It reconnects by itself, and you can force it with `sudo mount -a`. |
 | **NOT STREAMING** | Icecast isn't running: `sudo systemctl restart icecast2 dinoradio`. |
 | The status page looks old after an update | Reload the page in your browser. |
+| Listeners shows "not available" | Run `update-radio` once; it gives the radio access to Icecast's listener list. |
+| Every outside listener shows "via the NAS" | That's normal: listeners through the reverse proxy all reach the Pi from the NAS, so it can't tell home from away for them. |
 | No DJ | `dinoradio status` shows why. Voices need internet access once, during install or `update-radio`. |
 | The DJ is quiet | Lines are still being voiced, e.g. after changing a voice. Watch **Voiced ahead** on the status page; the DJ talks more as clips build up. |
 | No styles in the Mix panel | They're read in the background after an update; the panel shows how many songs are left. Check your styles are in the **Comment** tag, separated by `;`. |
