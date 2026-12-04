@@ -19,7 +19,7 @@ VENV="$HOME_DIR/demucs-venv"
 mkdir -p "$HOME_DIR"
 export PATH="$HOME/.local/bin:$PATH"
 if ! command -v uv >/dev/null 2>&1; then
-  curl -LsSf https://astral.sh/uv/install.sh | sh
+  curl -LsSf https://astral.sh/uv/install.sh | env UV_NO_MODIFY_PATH=1 sh
 fi
 if [ ! -f "$VENV/.ready" ]; then
   echo "== Installing the analysis tools (Demucs, about 2 GB) - once"
