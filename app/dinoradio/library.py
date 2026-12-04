@@ -44,6 +44,22 @@ def _replaygain_to_amplify(value: str, target_lufs: float):
 _FRAME = re.compile(r"\bt:\s*([\d.]+)\s+TARGET:\S+\s+LUFS\s+M:\s*(-?[\d.]+)")
 
 
+# Loudness is measured on the music exactly as the radio plays it - 16-bit stereo at 44.1 kHz - so a surround
+# (5.1) or hi-res file is judged by its stereo mix, not by all its channels added together.
+MEASURE_AF = "aformat=sample_fmts=s16:sample_rates=44100:channel_layouts=stereo,ebur128=framelog=verbose"
+
+
+def plausible(lufs):
+    """Real music measures somewhere between about -50 and -3 LUFS; anything else is a bad reading."""
+    return -50.0 <= lufs <= -3.0
+
+
+def big_file(row):
+    """More than 3 Mbit/s - surround or hi-res, which older measurements got wrong."""
+    d = row["duration"] or 0
+    return d > 0 and (row["size"] or 0) * 8 / d > 3_000_000
+
+
 def song_shape(ffmpeg_log: str, loudness: float, fade_drop_db: float = 12.0):
     """From ffmpeg's loudness readings (every 0.1 s, over the last 0.4 s), where the sound starts, where the
     next song should come in, where the sound ends, and whether it fades out:
@@ -384,19 +400,22 @@ class Library:
                 try:
                     lufs = float(p[1])
                     shape = (float(p[2]), float(p[3]), float(p[4]), int(p[5])) if p[4] else None
-                    found[unicodedata.normalize("NFC", p[0])] = (lufs, shape, int(p[6]))
+                    method = int(p[7]) if len(p) > 7 and p[7].isdigit() else 1
+                    found[unicodedata.normalize("NFC", p[0])] = (lufs, shape, int(p[6]), method)
                 except ValueError:
                     continue
         con = connect()
         root = self.root.rstrip("/") + "/"
         n = 0
-        for row in con.execute("SELECT id, path, size, gain, end_s FROM tracks").fetchall():
+        for row in con.execute("SELECT id, path, size, duration, gain, end_s FROM tracks").fetchall():
             if not row["path"].startswith(root):
                 continue
             got = found.get(unicodedata.normalize("NFC", row["path"][len(root):]))
             if got is None or got[2] != row["size"]:
                 continue
-            lufs, shape, _ = got
+            lufs, shape, _, method = got
+            if not plausible(lufs) or (method < 2 and big_file(row)):
+                continue        # a bad reading, or a surround/hi-res file measured the old way: the Pi measures it
             gain = max(-15.0, min(12.0, round(self.s.target_lufs - lufs, 2)))
             lead, mix, end, fade = shape if shape else (None, None, -1.0, None)
             if row["gain"] == gain and row["end_s"] == end:
@@ -421,14 +440,17 @@ class Library:
             # framelog=verbose also gives the loudness every 0.1 s - the shape of the song, for free
             out = subprocess.run(
                 ["nice", "-n", "19", "ffmpeg", "-hide_banner", "-nostats", "-v", "verbose", "-i", path,
-                 "-vn", "-af", "ebur128=framelog=verbose", "-f", "null", "-"],
+                 "-vn", "-af", MEASURE_AF, "-f", "null", "-"],
                 capture_output=True, timeout=timeout).stderr.decode("utf-8", "replace")
             m = re.findall(r"I:\s*(-?\d+(?:\.\d+)?)\s*LUFS", out)
             shape = song_shape(out, float(m[-1])) if m else None
             if shape:
                 connect().execute("UPDATE tracks SET lead_s = ?, mix_s = ?, end_s = ?, fade = ? WHERE id = ?",
                                   (*shape, track_id))
-            if m:
+            if m and not plausible(float(m[-1])):
+                log.warning("%s measured at %s LUFS, which can't be right - it will play as it is", path, m[-1])
+                gain = 0.0
+            elif m:
                 gain = max(-15.0, min(12.0, round(self.s.target_lufs - float(m[-1]), 2)))
             elif not os.path.isdir(self.root):
                 return None

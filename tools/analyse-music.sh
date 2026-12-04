@@ -117,9 +117,14 @@ def song_shape(ffmpeg_log: str, loudness: float, fade_drop_db: float = 12.0):
     return round(lead, 2), round(mix, 2), round(end, 2), fade
 
 
+# measured on the music as the radio plays it (16-bit stereo, 44.1 kHz), so surround files come out right
+MEASURE_AF = "aformat=sample_fmts=s16:sample_rates=44100:channel_layouts=stereo,ebur128=framelog=verbose"
+METHOD = "2"        # written in the last column; earlier versions measured surround files on every channel
+
+
 def measure(full, ff):
     r = subprocess.run([ff, "-hide_banner", "-nostats", "-v", "verbose", "-i", full, "-vn",
-                        "-af", "ebur128=framelog=verbose", "-f", "null", "-"], capture_output=True, timeout=600)
+                        "-af", MEASURE_AF, "-f", "null", "-"], capture_output=True, timeout=600)
     log = r.stderr.decode("utf-8", "replace")
     m = re.findall(r"I:\s*(-?\d+(?:\.\d+)?)\s*LUFS", log)
     if not m:
@@ -128,14 +133,32 @@ def measure(full, ff):
     return lufs, song_shape(log, lufs)
 
 
+def more_than_stereo(full, ff):
+    """Whether a file has more than two channels (just reads its header - instant)."""
+    r = subprocess.run([ff, "-hide_banner", "-nostdin", "-i", full], capture_output=True, timeout=60)
+    m = re.search(r"Audio: [^\n]*?Hz, ([^,\n]+)", r.stderr.decode("utf-8", "replace"))
+    return bool(m) and m.group(1).strip() not in ("mono", "stereo", "1 channels", "2 channels")
+
+
 def levels(ff):
     out_path = os.path.join(LIB, "dinoradio-levels.tsv")
     done = done_in(out_path, 6)
-    todo = [s for s in songs_in(LIB) if done.get(s[0]) != s[2]]
+    method = done_in(out_path, 7)
+    songs = songs_in(LIB)
+    todo = [s for s in songs if done.get(s[0]) != s[2]]
+    # songs measured by an earlier version: only surround (more than stereo) ones need doing again
+    old = [s for s in songs if done.get(s[0]) == s[2] and method.get(s[0]) != METHOD]
+    if old:
+        print(f"  Checking {len(old)} songs measured by an earlier version for surround sound...", flush=True)
+        with concurrent.futures.ThreadPoolExecutor(8) as pool:
+            redo = [s for s, multi in zip(old, pool.map(lambda s: more_than_stereo(s[1], ff), old)) if multi]
+        if redo:
+            print(f"  {len(redo)} surround songs to measure again", flush=True)
+        todo += redo
     print(f"\n== 1. Volume and endings: {len(done)} songs already done, {len(todo)} to do", flush=True)
     if not todo:
         return
-    out = opened(out_path, "# Dino's Radio: loudness and shape. path<TAB>LUFS<TAB>start<TAB>next in<TAB>end<TAB>fades<TAB>size")
+    out = opened(out_path, "# Dino's Radio: loudness and shape. path<TAB>LUFS<TAB>start<TAB>next in<TAB>end<TAB>fades<TAB>size<TAB>method")
     workers = max(2, (os.cpu_count() or 4) - 2)
     started, count = time.time(), 0
     with concurrent.futures.ThreadPoolExecutor(workers) as pool:
@@ -151,7 +174,7 @@ def levels(ff):
                 continue
             lufs, shape = got
             cols = [f"{lufs:.1f}"] + ([f"{shape[0]}", f"{shape[1]}", f"{shape[2]}", str(shape[3])] if shape else ["", "", "", ""])
-            out.write("\t".join([rel] + cols + [size]) + "\n")
+            out.write("\t".join([rel] + cols + [size, METHOD]) + "\n")
             out.flush()
             count += 1
             progress(count, len(todo), started, rel, f"{lufs:.1f} LUFS" + (", fades out" if shape and shape[3] else ""))
