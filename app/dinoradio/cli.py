@@ -82,15 +82,18 @@ def show_status():
     print(f"  Weather         {st.get('weather', '-')}")
     print(f"  Backup          {st.get('backup', '-')}")
     print(f"  Up for          {st['uptime_minutes']} minutes")
-    if st.get("coming_up"):
-        print("\n  Coming up")
-        for c in st["coming_up"]:
+    coming = st.get("upcoming") or st.get("coming_up")
+    if coming:
+        print("\n  Coming up (times are estimates)")
+        for c in coming:
             who = c.get("presenter") or "DJ"
-            mark = {"ready": f"  ({who} ready)", "waiting": f"  ({who} voicing)"}.get(c.get("dj"), "")
-            print(f"    {c['artist']} - {c['title']}{mark}")
+            mark = {"ready": f"  ({who} ready)", "waiting": f"  ({who} voicing)", "on": "  (DJ)"}.get(c.get("dj"), "")
+            when = f"~{c['eta']}  " if c.get("eta") else ""
+            print(f"    {when}{c['artist']} - {c['title']}{mark}")
     if st.get("history"):
         print("\n  Recently played")
-        for when, artist, title, kind in st["history"][:8]:
+        for h in st["history"][:8]:
+            when, artist, title, kind = h[:4]
             print(f"    {when}  {artist} - {title}" + ("  (standby)" if kind == "standby" else ""))
 
 

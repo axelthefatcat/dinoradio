@@ -137,8 +137,19 @@ PAGE = r"""<!DOCTYPE html>
   .chip { display: inline-block; font-size: 12px; font-weight: 700; padding: 2px 8px; border-radius: 6px;
     background: rgba(245,165,36,.16); color: var(--amber); margin-left: 6px; vertical-align: middle; }
   .dj { margin-top: 10px; font-style: italic; color: #cfd3ff; border-left: 3px solid var(--violet); padding-left: 10px; }
-  .next { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); }
-  .next .t { font-weight: 600; }
+  .grid > div > .card + .card { margin-top: 16px; }
+  .nowcard { border-color: var(--violet); box-shadow: 0 0 0 1px rgba(138,92,246,.35), 0 8px 30px rgba(138,92,246,.12); }
+  .hint { text-transform: none; letter-spacing: normal; font-size: 11px; color: #6b7199; margin-left: 6px; }
+  .prog { margin-top: 12px; }
+  .prog .bar { height: 5px; }
+  .progt { display: flex; justify-content: space-between; font-size: 12px; color: var(--muted);
+    font-variant-numeric: tabular-nums; margin-top: 3px; }
+  ol.tl li { align-items: baseline; }
+  ol.tl li:last-child { border-bottom: 0; }
+  ol.tl .when { min-width: 3.2em; }
+  ol.tl .what { flex: 1; min-width: 0; }
+  ol.tl .a { color: var(--muted); }
+  ol.tl .in { color: #6b7199; font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }
   .player { display: flex; align-items: center; gap: 14px; margin-top: 16px; }
   button { font: inherit; font-weight: 700; border: 0; border-radius: 99px; padding: 10px 20px; cursor: pointer;
     color: white; background: linear-gradient(90deg, var(--violet), var(--pink)); }
@@ -190,15 +201,18 @@ PAGE = r"""<!DOCTYPE html>
   <div class="grid">
     <div>
       <div class="card">
+        <div class="label">Coming up <span class="hint">times are estimates</span></div>
+        <ol class="tl" id="upcoming"><li class="muted">Planning…</li></ol>
+      </div>
+      <div class="card nowcard">
         <div class="label">Now playing</div>
         <div class="now-title" id="nowTitle">—</div>
         <div class="now-artist" id="nowArtist"></div>
-        <div class="dj" id="nowDj" hidden></div>
-        <div class="next" id="nextBox" hidden>
-          <div class="label">Up next</div>
-          <div><span class="t" id="nextTitle"></span> <span class="muted" id="nextArtist"></span><span id="nextChart"></span></div>
-          <div class="dj" id="nextDj" hidden></div>
+        <div class="prog" id="prog" hidden>
+          <div class="bar"><i id="progBar"></i></div>
+          <div class="progt"><span id="progEl"></span><span id="progLeft"></span></div>
         </div>
+        <div class="dj" id="nowDj" hidden></div>
         <div class="player">
           <button id="play" aria-label="Listen to the stream">▶ Listen</button>
           <label class="muted">Volume <input id="vol" type="range" min="0" max="1" step="0.05" value="0.8"></label>
@@ -206,13 +220,9 @@ PAGE = r"""<!DOCTYPE html>
         </div>
         <audio id="audio" preload="none"></audio>
       </div>
-      <div class="card" style="margin-top:16px" id="comingBox" hidden>
-        <div class="label">Coming up</div>
-        <ol id="coming"></ol>
-      </div>
-      <div class="card" style="margin-top:16px">
-        <div class="label">Recently played</div>
-        <ol id="history"></ol>
+      <div class="card">
+        <div class="label">Just played</div>
+        <ol class="tl" id="played"><li class="muted">Nothing yet</li></ol>
       </div>
     </div>
     <div>
@@ -405,6 +415,19 @@ $("resetMix").onclick = () => {
 };
 loadMix();
 
+// the progress bar moves on between refreshes
+let prog = null;
+const mmss = t => { t = Math.max(0, Math.round(t)); return Math.floor(t / 60) + ":" + String(t % 60).padStart(2, "0"); };
+function drawProgress() {
+  $("prog").hidden = !prog;
+  if (!prog) return;
+  const el = Math.min(prog.len, prog.el + (Date.now() - prog.at) / 1000);
+  $("progBar").style.width = (100 * el / prog.len) + "%";
+  $("progEl").textContent = mmss(el);
+  $("progLeft").textContent = "-" + mmss(prog.len - el);
+}
+setInterval(drawProgress, 1000);
+
 async function refresh() {
   try {
     const r = await fetch("/api/status", {cache: "no-store"});
@@ -419,15 +442,18 @@ async function refresh() {
     $("nowArtist").textContent = now.kind === "standby" ? "Standby track" : (now.artist || "");
     $("nowDj").hidden = !now.dj || now.dj === "(standby message)";
     $("nowDj").textContent = now.dj ? "“" + now.dj + "”" : "";
-    const nx = s.next;
-    $("nextBox").hidden = !nx;
-    if (nx) {
-      $("nextTitle").textContent = nx.title || "";
-      $("nextArtist").textContent = nx.kind === "standby" ? "· standby" : "· " + (nx.artist || "");
-      $("nextChart").innerHTML = chip(nx.chart);
-      $("nextDj").hidden = !nx.dj || nx.dj === "(standby message)";
-      $("nextDj").textContent = nx.dj ? "“" + nx.dj + "”" : "";
-    }
+    prog = now.length ? {el: now.elapsed, len: now.length, at: Date.now()} : null;
+    drawProgress();
+    const up = s.upcoming || [];
+    $("upcoming").innerHTML = up.length ? up.map((c, n) => [c, n]).reverse().map(([c, n]) => {   // the next song sits just above Now playing
+
+      const who = esc(c.presenter || "DJ");
+      const dj = c.dj === "ready" || c.dj === "on" ? ` <span class="chip" title="${esc(c.script || "")}">${who}</span>` :
+                 c.dj === "waiting" ? ` <span class="sb">${who} voicing</span>` : "";
+      return `<li><span class="when">${esc(c.eta || "")}</span><span class="what">${esc(c.title)} <span class="a">· ` +
+        (c.kind === "standby" ? "standby" : esc(c.artist)) + `</span>${chip(c.chart)}${dj}</span>` +
+        `<span class="in">${c.in_min != null ? (n === 0 ? "next" : c.in_min < 1 ? "in under a min" : "in " + c.in_min + " min") : ""}</span></li>`;
+    }).join("") : '<li class="muted">Nothing planned yet</li>';
     $("nas").innerHTML = s.nas === "Connected" ? esc(s.nas) : '<span class="err">' + esc(s.nas) + '</span>';
     $("library").textContent = s.library;
     const c = s.charts, l = s.levelling;
@@ -445,20 +471,17 @@ async function refresh() {
       (L.list || []).map(l => `<div class="muted" style="font-size:13px">${esc(l.who)}${l.where ? ", " + esc(l.where) : ""} · ` +
         `${l.minutes < 120 ? l.minutes + " min" : (l.minutes / 60).toFixed(1) + " h"}</div>`).join("");
     $("ahead").textContent = s.voiced_ahead || "—";
-    const cu = s.coming_up || [];
-    $("comingBox").hidden = !cu.length;
-    $("coming").innerHTML = cu.map(c => '<li><span>' + esc(c.artist) + ' – ' + esc(c.title) + '</span>' +
-      (c.dj === "ready" ? ' <span class="chip">' + esc(c.presenter || "DJ") + ' ready</span>' : c.dj === "waiting" ? ' <span class="sb">' + esc(c.presenter || "DJ") + ' voicing</span>' : '') +
-      '</li>').join("");
     $("standby").textContent = s.standby_tracks + " tracks, " + s.standby_messages + " messages";
     $("backup").textContent = s.backup || "—";
     $("weather").textContent = s.weather || "—";
     $("uptime").textContent = fmtMinutes(s.uptime_minutes);
     streamUrl = location.protocol + "//" + location.hostname + ":" + s.stream_port + "/" + s.stream_mount;
     $("stream").innerHTML = '<a style="color:var(--blue)" href="' + esc(streamUrl) + '">' + esc(streamUrl) + '</a>';
-    $("history").innerHTML = (s.history || []).map(h =>
-      '<li><span class="when">' + esc(h[0]) + '</span><span>' + esc(h[1]) + ' – ' + esc(h[2]) + '</span>' +
-      (h[3] === "standby" ? ' <span class="sb">standby</span>' : '') + '</li>').join("");
+    const pl = s.played || [];
+    $("played").innerHTML = pl.length ? pl.map(h =>
+      `<li><span class="when">${esc(h.at)}</span><span class="what">${esc(h.title)} <span class="a">· ${esc(h.artist)}</span>` +
+      chip(h.chart) + (h.kind === "standby" ? ' <span class="sb">standby</span>' : '') + `</span></li>`).join("") :
+      '<li class="muted">Nothing yet</li>';
     $("updated").textContent = "updated " + new Date().toLocaleTimeString();
   } catch (e) {
     $("state").textContent = "CAN'T REACH THE RADIO";

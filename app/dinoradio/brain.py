@@ -155,7 +155,7 @@ class Brain:
         if item.kind == "song":
             self.picker.played(item.row)
             self.load_failures = 0
-        self.history.insert(0, (time.strftime("%H:%M"), item.artist, item.title, item.kind))
+        self.history.insert(0, (time.strftime("%H:%M"), item.artist, item.title, item.kind, self._chart(item.row)))
         del self.history[20:]
         when = ""
         if item.voice and item.talk_at is not None:
@@ -286,15 +286,38 @@ class Brain:
     def _voice(self, p):
         return self.dj.presenters[p].voice if p < len(self.dj.presenters) else None
 
+    def _play_len(self, row):
+        """How long a song holds the air before the next one starts (seconds) - from its measured shape
+        when it has one (start of the sound to the fade or the last note), else its length less the crossfade."""
+        xf = self.s.crossfade_seconds
+        if row is None:
+            return 210 - xf
+        if self.s.smart_endings and (row.get("end_s") or 0) > 0 and row.get("mix_s") is not None:
+            lead = row.get("lead_s") or 0
+            return max(5.0, (row["mix_s"] if row.get("fade") else row["end_s"]) - lead)
+        return max(5.0, (row.get("duration") or 210) - xf)
+
+    def _now_timing(self):
+        """(seconds played, seconds it holds the air) for what's on now, or None."""
+        n = self.now
+        if n is None or not n.started:
+            return None
+        pos = self.engine.position(n.tag) if n.tag else None
+        if pos is None:
+            pos = time.time() - n.started
+        return pos, self._play_len(n.row)
+
+    def _pending(self):
+        return sorted((i for i in self.items.values() if i.started is None), key=lambda i: i.pushed or 0)
+
     def _next_start(self):
         """Roughly when the next song to be pushed will start."""
         t = time.time()
-        n = self.now
-        if n is not None and n.started and n.row is not None and n.row["duration"]:
-            t = max(t, n.started + n.row["duration"] - self.s.crossfade_seconds)
-        for i in self.items.values():
-            if i.started is None:
-                t += ((i.row["duration"] if i.row is not None else None) or 210) - self.s.crossfade_seconds
+        nt = self._now_timing()
+        if nt is not None:
+            t += max(0.0, nt[1] - nt[0])
+        for i in self._pending():
+            t += self._play_len(i.row)
         return t
 
     def _queued_row(self):
@@ -341,7 +364,7 @@ class Brain:
         eta = self._next_start()
         for n, e in enumerate(self.plan):
             e["p"] = self.dj.presenter_at(eta)
-            eta += (e["row"]["duration"] or 210) - self.s.crossfade_seconds
+            eta += self._play_len(e["row"])
             voice = self._voice(e["p"])
             if e["talk"]:
                 self.voices.want(self.dj.intro(e["row"]), 10 + n, voice=voice)
@@ -738,15 +761,11 @@ class Brain:
     # ================================================================== status and control
 
     def status(self) -> dict:
-        def item_info(i):
-            if i is None:
-                return None
-            d = {"kind": i.kind, "artist": i.artist, "title": i.title, "dj": i.script or None}
-            if i.row is not None and i.row.get("position"):
-                d["chart"] = f'{i.row["country"]} {i.row["position"]}' + (f' ({i.row["year"]})' if i.row.get("year") else "")
-            return d
-        pending = [i for i in self.items.values() if i.started is None]
-        now = item_info(self.now)
+        pending = self._pending()
+        now = self._item_info(self.now)
+        nt = self._now_timing()
+        if now is not None and nt is not None:
+            now["elapsed"], now["length"] = round(nt[0]), round(nt[1])
         cur = self.engine.current
         if cur is not None and (self.now is None or not cur.tag):      # nothing queued yet, or a fallback track
             now = {"kind": "standby" if not cur.tag else "song", "artist": cur.artist, "title": cur.title, "dj": None}
@@ -755,7 +774,7 @@ class Brain:
             "state": "STANDBY" if self.standby else ("ON AIR" if self.engine.encoder_ok else "NOT STREAMING"),
             "standby_minutes": round((time.time() - self.standby_since) / 60) if self.standby_since else None,
             "now": now,
-            "next": item_info(pending[0]) if pending else None,
+            "next": self._item_info(pending[0]) if pending else None,
             "nas": self.nas_message,
             "library": self.lib.message,
             "levelling": {**self.lib.counts(), **self.lib.vocal_counts()},
@@ -766,12 +785,15 @@ class Brain:
             "mix": self._live_text(),
             "voiced_ahead": self._ahead_text() if self.dj.available else None,
             "coming_up": [self._coming(p) for p in list(self.plan)],
+            "upcoming": self._upcoming(5),
             "listeners": self.listeners.status(),
             "standby_tracks": len(config.standby_tracks(self.s)),
             "standby_messages": len(self._standby_messages()),
             "backup": self.backup_message,
             "weather": self.weather.message,
             "history": self.history[:10],
+            "played": [{"at": h[0], "artist": h[1], "title": h[2], "kind": h[3], "chart": h[4] if len(h) > 4 else None}
+                       for h in self.history[1 if self.now is not None else 0:][:5]],
             "stream": f"http://<this pi>:{self.s.icecast_port}/{self.s.stream_mount}",
             "uptime_minutes": round((time.time() - self.started) / 60),
         }
@@ -798,6 +820,43 @@ class Brain:
         end = self.dj.shift_end(now)
         nxt = self.dj.presenters[self.dj.presenter_at(end + 60)]
         return f"{name} until {time.strftime('%H:%M', time.localtime(end))}, then {nxt.name or nxt.voice}"
+
+    @staticmethod
+    def _chart(row):
+        if row is None or not row.get("position"):
+            return None
+        return f'{row["country"]} {row["position"]}' + (f' ({row["year"]})' if row.get("year") else "")
+
+    def _item_info(self, i):
+        if i is None:
+            return None
+        d = {"kind": i.kind, "artist": i.artist, "title": i.title, "dj": i.script or None}
+        if self._chart(i.row):
+            d["chart"] = self._chart(i.row)
+        return d
+
+    def _upcoming(self, count):
+        """The next few songs - queued first, then planned - with roughly when each will start."""
+        out = []
+        t = self._next_start() - sum(self._play_len(i.row) for i in self._pending())
+        for i in self._pending():
+            d = self._item_info(i)
+            d["dj"] = "on" if i.voice else None
+            d["script"] = i.script or None
+            out.append(d)
+        plan = list(self.plan)          # (a copy - without waiting for the planner)
+        for e in plan:
+            d = self._coming(e)
+            d["kind"] = "song"
+            if self._chart(e["row"]):
+                d["chart"] = self._chart(e["row"])
+            out.append(d)
+        rows = [i.row for i in self._pending()] + [e["row"] for e in plan]
+        for d, row in zip(out, rows):
+            d["eta"] = time.strftime("%H:%M", time.localtime(t))
+            d["in_min"] = max(0, round((t - time.time()) / 60))
+            t += self._play_len(row)
+        return out[:count]
 
     def _coming(self, e):
         info = {"artist": e["row"]["artist"], "title": e["row"]["title"], "dj": None}
