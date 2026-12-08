@@ -402,6 +402,29 @@ The stream mount (`radio-…`) is random and works like a password, so keep it p
 installer hides it from Icecast's public status pages. Don't put the status page (port 8080) on
 the internet: it has no login, it can change the mix, and it's meant for your home network.
 
+## Now playing, with pictures, for apps
+
+The stream itself only carries the song's name. For anything more – the album cover, the artist
+picture, how far through the song it is, what's coming up – the Pi runs a small **read-only** service
+on port 8091, separate from the status page:
+
+| Address | What it gives |
+|---|---|
+| `http://<the Pi>:8091/nowplaying.json` | The song on air (artist, title, album, year, chart position, the DJ's words, `started_at` and `length` in seconds), the next five with an estimated start time (`eta`), and the last five played |
+| `http://<the Pi>:8091/art/<id>/cover` | The album cover embedded in that song's file (or a `cover.jpg` / `folder.jpg` beside it) |
+| `http://<the Pi>:8091/art/<id>/artist` | The artist picture embedded in the file, if it has one |
+
+The picture links in `nowplaying.json` are relative (`/art/…`), and they're only there when the
+file has that picture. The pictures come from the files the radio is playing, so an app shows the
+right ones even if its own copy of the music is different. `server_time` lets an app allow for its
+clock being out, and what you hear is a few seconds behind the Pi because of buffering, so an app
+should change the picture a little after the song changes here.
+
+It can't change anything, and it only serves pictures for songs just played, playing or coming up,
+so unlike the status page it's safe to put online: add a second reverse-proxy rule, e.g.
+`https://radio-info.your-domain` → `http://<the Pi>:8091`. Set `now_playing_port` under `[web]`
+in the settings to move it, or to `0` to turn it off.
+
 ## Troubleshooting
 
 | Problem | What to do |

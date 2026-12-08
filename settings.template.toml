@@ -80,3 +80,4 @@ to_hour = 22
 
 [web]
 port = 8080                       # the status page: http://<the Pi>:8080  (0 turns it off)
+now_playing_port = 8091           # what's playing, with pictures, for apps (read-only: safe to put online; 0 = off)

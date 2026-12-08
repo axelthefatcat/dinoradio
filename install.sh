@@ -441,6 +441,7 @@ cat <<EOF
    then the chart positions and volume levels fill in quietly in the background.
 
    Status page:      http://$IP:8080   (live status, a player and the log)
+   Now playing:      http://$IP:8091/nowplaying.json   (read-only, for apps)
    Check on it:      dinoradio status
    Watch it work:    dinoradio log
    All commands:     dinoradio help

@@ -73,6 +73,7 @@ class Settings:
     weather_to_hour: int = 22
     # [web]
     web_port: int = 8080                 # the status page - 0 turns it off
+    public_port: int = 8091              # read-only "now playing" + pictures for apps - safe to share; 0 = off
     # [backup]
     backup_folder: str = ""              # blank = on the SD card only (DATA_DIR/backups)
     backup_hour: int = 3
@@ -98,7 +99,7 @@ SECTIONS = {
     "charts": {"enabled": "charts_enabled", "contact_email": "contact_email"},
     "standby": {"check_seconds": "check_seconds", "folder": "standby_folder", "message_every": "message_every"},
     "backup": {"folder": "backup_folder", "hour": "backup_hour", "keep": "backup_keep"},
-    "web": {"port": "web_port"},
+    "web": {"port": "web_port", "now_playing_port": "public_port"},
     "weather": {"location": "weather_location", "say_as": "weather_name", "from_hour": "weather_from_hour",
                 "to_hour": "weather_to_hour"},
 }

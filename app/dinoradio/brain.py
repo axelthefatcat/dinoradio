@@ -17,7 +17,7 @@ import time
 
 from mutagen.mp3 import MP3
 
-from . import backup, config, listeners, names, voices, webui
+from . import backup, config, listeners, names, nowplaying, voices, webui
 from .charts import Charts
 from .db import connect
 from .dj import DJ
@@ -112,6 +112,9 @@ class Brain:
             threading.Thread(target=self._keep_running, args=(target,), daemon=True, name=target.__name__).start()
         if self.s.web_port:
             threading.Thread(target=webui.serve, args=(self, self.s.web_port), daemon=True, name="web").start()
+        if self.s.public_port:
+            threading.Thread(target=nowplaying.serve, args=(self, self.s.public_port), daemon=True,
+                             name="nowplaying").start()
         log.info("Dino's Radio brain started - music folder %s", self.s.music_folder)
         last_status = 0
         while not self.stop.is_set():
@@ -155,7 +158,8 @@ class Brain:
         if item.kind == "song":
             self.picker.played(item.row)
             self.load_failures = 0
-        self.history.insert(0, (time.strftime("%H:%M"), item.artist, item.title, item.kind, self._chart(item.row)))
+        self.history.insert(0, (time.strftime("%H:%M"), item.artist, item.title, item.kind, self._chart(item.row),
+                                item.path, (item.row or {}).get("album") or "", time.time()))
         del self.history[20:]
         when = ""
         if item.voice and item.talk_at is not None:
@@ -852,7 +856,9 @@ class Brain:
                 d["chart"] = self._chart(e["row"])
             out.append(d)
         rows = [i.row for i in self._pending()] + [e["row"] for e in plan]
-        for d, row in zip(out, rows):
+        paths = [i.path for i in self._pending()] + [e["row"]["path"] for e in plan]
+        for d, row, path in zip(out, rows, paths):
+            d["path"], d["album"], d["eta_ts"] = path, (row or {}).get("album") or "", round(t)
             d["eta"] = time.strftime("%H:%M", time.localtime(t))
             d["in_min"] = max(0, round((t - time.time()) / 60))
             t += self._play_len(row)
