@@ -1,5 +1,5 @@
 #!/bin/bash
-# Double-click in Finder. Lives in the "scripts" folder on the NAS, next to the "Jukebox" music folder.
+# Double-click in Finder. Keep it (with analyse-music.sh) in a "scripts" folder on the share with the music.
 #   1 - installs the analysis tools if they aren't there (about 2 GB, once) and analyses the music:
 #       the volume and endings of new songs, and when the singing starts. Songs already done are skipped.
 #   2 - removes the analysis tools from this Mac again. The results stay on the NAS for the radio.
@@ -19,8 +19,29 @@ read -r -p "Choose 1 or 2: " choice
 
 case "$choice" in
 1)
-  MUSIC="$(cd ../Jukebox 2>/dev/null && pwd)"
-  [ -n "$MUSIC" ] || { echo "Can't find the Jukebox folder next to this scripts folder."; close "Stopped" 1; }
+  # The music folder is remembered in music-folder.txt beside this script (relative to it, so it works
+  # from any Mac that has the share connected). The first time, it asks.
+  SAVED="music-folder.txt"
+  MUSIC=""
+  if [ -f "$SAVED" ]; then
+    MUSIC="$(cd "$(head -1 "$SAVED")" 2>/dev/null && pwd)"
+    [ -n "$MUSIC" ] || echo "The music folder saved last time ($(head -1 "$SAVED")) can't be found."
+  fi
+  while [ -z "$MUSIC" ]; do
+    echo
+    echo "Which folder is the music in? It must be the same folder the radio plays from."
+    echo "Drag it from Finder into this window, then press Enter:"
+    read -r m
+    m="${m%"${m##*[![:space:]]}"}"; m="${m//\\ / }"; m="${m%/}"; m="${m#\'}"; m="${m%\'}"
+    if [ -d "$m" ]; then
+      MUSIC="$(cd "$m" && pwd)"
+      python3 -c 'import os,sys; print(os.path.relpath(sys.argv[1], sys.argv[2]))' "$MUSIC" "$PWD" > "$SAVED" 2>/dev/null \
+        || echo "$MUSIC" > "$SAVED"
+      echo "Saved - it won't ask again (delete $SAVED to change it)."
+    else
+      echo "That isn't a folder: $m"
+    fi
+  done
   echo "Music folder: $MUSIC"
   bash ./analyse-music.sh "$MUSIC"
   echo

@@ -706,16 +706,23 @@ class Brain:
                 if n:
                     self.picker.invalidate()
                     log.info("styles and years read for %d songs", n)
-                # loudness and endings measured by analyse-music (run on a Mac or PC)
-                self.levels_mtime, n = self.lib.import_levels(self.levels_mtime)
-                if n:
-                    self.picker.invalidate()
-                    log.info("volume and endings read for %d songs (measured on another computer)", n)
-                # when the singing starts, from analyse-music (run on a Mac or PC)
-                self.vocals_mtime, n = self.lib.import_vocal_starts(self.vocals_mtime)
-                if n:
-                    self.picker.invalidate()
-                    log.info("vocal starts read for %d songs", n)
+                # Results from analyse-music (run on a Mac): volume and endings, and when the singing starts.
+                # Optional - without them the radio measures volume itself and the DJ uses the usual timing -
+                # so a missing, half-copied or damaged file is skipped and tried again later.
+                try:
+                    self.levels_mtime, n = self.lib.import_levels(self.levels_mtime)
+                    if n:
+                        self.picker.invalidate()
+                        log.info("volume and endings read for %d songs (measured on another computer)", n)
+                except Exception as e:
+                    log.warning("couldn't read %s (will try again): %s", self.lib.LEVELS_FILE, e)
+                try:
+                    self.vocals_mtime, n = self.lib.import_vocal_starts(self.vocals_mtime)
+                    if n:
+                        self.picker.invalidate()
+                        log.info("vocal starts read for %d songs", n)
+                except Exception as e:
+                    log.warning("couldn't read the vocal starts file (will try again): %s", e)
             self.stop.wait(20)
 
     rescan_requested = None

@@ -251,7 +251,7 @@ get the usual 2 seconds.
 
 Working out when the singing starts means separating the vocals from the music, which is far too
 slow for a Pi. So it's done on a faster computer, by `tools/analyse-music.sh` (see
-[Analysing your music on a Mac](#analysing-your-music-on-a-mac)). `dinoradio status` shows how many
+[Analysing your music on a Mac](#analysing-your-music-on-a-mac-optional)). `dinoradio status` shows how many
 songs it knows about (**Vocal starts**). The log shows each timed link, e.g. *"DJ (timed to the
 vocals: starts 4.2s before the song)"*. Turn it off with `talk_up_intros = false` under `[dj]`.
 
@@ -278,32 +278,120 @@ EOF
 
 Only use voices you have the right to use: your own, or ones whose owners agreed.
 
-## Analysing your music on a Mac
+## Analysing your music on a Mac (optional)
 
-The Pi measures every song's volume and endings itself, but on a Pi 2 that takes days for a big
-library, and it can't work out when the singing starts at all. A Mac (Apple Silicon is quickest)
-can do both: the volume and endings several songs at a time, in hours, and the vocal starts by
-separating the vocals with [Demucs](https://github.com/adefossez/demucs), at a few seconds a song.
+This is an optional extra. **The radio works fine without it**: if the results files aren't there,
+the Pi measures each song's volume and ending itself, and the DJ talks 2 seconds into each song as
+usual. Running the analysis on a Mac adds two things:
 
-The `tools` folder has everything. The easy way is to keep it on the NAS, next to the music:
+- **Volume and endings, much sooner.** A Pi 2 takes days to measure a big library. A Mac does it in
+  hours, several songs at a time.
+- **When the singing starts**, so the DJ can talk up each intro and finish just before the vocals.
+  This means pulling the vocals out of the music with [Demucs](https://github.com/adefossez/demucs).
+  That takes seconds a song on a Mac, but would take about an hour a song on a Pi.
 
-1. Copy `analyse-music.sh`, `Analyse new music.command` and `Remove Mac tools.command` into a
-   folder called `scripts` on the music share, next to the music folder (the launcher expects the
-   music in a folder called `Jukebox` beside it; edit it if yours is named differently).
-2. Connect the share in Finder on the Mac and double-click **Analyse new music.command**.
-   The first run installs Demucs (about 2 GB, in `~/dj-voice` on the Mac).
-3. It writes `dinoradio-levels.tsv` (volume and endings) and `dinoradio-vocals.tsv` (when the
-   singing starts) into the music folder as it goes. The radio reads them in by itself within a
-   few minutes, and measures anything they don't cover in the usual way. A measurement is only
-   used if the file's size still matches, so a replaced song gets measured again.
+It writes its results into two text files in the music folder. The radio picks them up by itself.
+If a file is missing, half-copied or damaged, the radio skips it and tries again later. Songs the
+files don't cover just play the usual way.
 
-Run it again after adding music: it only does new or changed songs. Ctrl+C stops it at any point,
-and the next run carries on. Without the launcher:
-`bash analyse-music.sh "/Volumes/music/Jukebox"`.
+### What you need
 
-**Housekeeping:** **Remove Mac tools.command** lists what the tools installed on the Mac, with
-sizes, and asks before removing each group. Trained voices and recordings are kept unless you say
-otherwise, and nothing on the NAS is touched.
+- **A Mac.** Apple Silicon (M1 or later) is quickest, because it separates the vocals on the GPU.
+  An Intel Mac works too, just more slowly.
+- **The music share connected in Finder.** Use the same music the radio plays.
+- **About 3 GB free on the Mac**, and an internet connection the first time.
+
+Nothing else needs installing first. The script fetches its own copy of Python and the tools it
+uses, and keeps them in `~/dj-voice` on the Mac, away from everything else.
+
+### Step 1: put the scripts on the music share (once)
+
+1. On GitHub, open the `tools` folder and download **`analyse-music.sh`** and
+   **`Analyse new music.command`**. Open each one and use the download button ("Download raw file").
+2. On the music share, make a folder called **`scripts`** and copy both files into it.
+   Next to the music folder is tidiest, but anywhere on the share works.
+
+Keeping them on the share means they're there whenever you add music, from any Mac.
+
+### Step 2: connect the share on the Mac
+
+In Finder, choose **Go › Connect to Server…**, type `smb://<your NAS>/<share>` (for example
+`smb://192.168.0.221/music`) and click **Connect**. The share appears under **Locations**.
+
+### Step 3: let the launcher run (once)
+
+Files copied from Windows or downloaded from the web often aren't allowed to run. Open **Terminal**
+and type this, with the right share name:
+
+```bash
+chmod +x "/Volumes/music/scripts/Analyse new music.command"
+```
+
+The first time you open it, macOS may say it's from an unidentified developer. If so, **right-click**
+it, choose **Open**, then click **Open** again. After that, a double-click is enough.
+
+### Step 4: run it
+
+1. Double-click **Analyse new music**. A Terminal window opens.
+2. Type **1** (*Install the tools (if needed) and analyse the music*) and press Enter.
+3. **The first time only**, it asks which folder the music is in. Drag the music folder from Finder
+   into the window and press Enter. It must be **the same folder the radio plays**: the one set as
+   `folder` under `[music]` in the settings. The radio matches songs by their path inside that
+   folder. The choice is saved in `music-folder.txt` next to the script. Delete that file to choose
+   again.
+4. **The first time only**, it downloads the tools: about 2 GB, 10–20 minutes on a good connection.
+5. Then it works through two passes, showing progress as it goes:
+   - **Volume and endings:** every song it hasn't measured before.
+   - **When the singing starts:** a few seconds a song on Apple Silicon. Allow a few hours for a big
+     library.
+
+You can leave it running. It keeps the Mac awake while it works. To stop it, press **Ctrl+C** or
+close the window. The next run carries on where it stopped, because results are saved after every
+song.
+
+### Step 5: the radio picks up the results
+
+The script writes `dinoradio-levels.tsv` (volume and endings) and `dinoradio-vocals.tsv` (when the
+singing starts) into the music folder as it goes. Within a few minutes, without being told, the
+radio:
+
+- reads them in,
+- logs *"volume and endings read for … songs"* and *"vocal starts read for … songs"*,
+- shows the counts in `dinoradio status` as **Endings** and **Vocal starts**.
+
+Each DJ link timed this way shows in the log as *"DJ (timed to the vocals: starts 4.2s before the
+song)"*.
+
+A measurement is only used if the song's file hasn't changed since (its size still matches), so a
+replaced or retagged song gets measured again.
+
+### After adding music
+
+Run it again and choose **1**. It skips the songs it has already done, and only does:
+
+- new or changed songs,
+- songs measured by an older version of the script that turn out to be surround (5.1). It spots
+  these by reading each file's header, which is quick.
+
+### Removing the tools from the Mac
+
+Run it again and choose **2**. It lists what it installed and how much space that takes, then asks
+before removing anything. The results files stay on the share for the radio. Running **1** again
+later reinstalls the tools.
+
+### If something goes wrong
+
+| What happens | What to do |
+|---|---|
+| Double-clicking does nothing, or "you don't have permission" | Do step 3. |
+| "…can't be opened because it is from an unidentified developer" | Right-click › **Open** › **Open** (step 3). |
+| "That isn't a folder" | Check the share is connected (step 2), then drag the folder in again. |
+| It analysed the wrong folder | Delete `music-folder.txt` from the scripts folder and run it again. |
+| The radio never says it read the results | Check the files are in the folder the radio plays (its `folder` setting), not in a folder above or below it. |
+| The Mac went to sleep, or the window was closed | Run it again. It carries on. |
+| Some songs never get a vocal start | That's normal for instrumentals. They're marked as such, and the DJ uses the usual timing for them. |
+
+To run it without the launcher: `bash analyse-music.sh "/Volumes/music/<your music folder>"`.
 
 ## Day to day
 
@@ -424,6 +512,30 @@ It can't change anything, and it only serves pictures for songs just played, pla
 so unlike the status page it's safe to put online: add a second reverse-proxy rule, e.g.
 `https://radio-info.your-domain` → `http://<the Pi>:8091`. Set `now_playing_port` under `[web]`
 in the settings to move it, or to `0` to turn it off.
+
+## Listening in Dino's Jukebox on an iPhone
+
+[Dino's Jukebox](https://www.matthews.casa/iphonejukebox) for iPhone can play the radio alongside
+its own music, and it shows what's on air with the Pi's pictures and timings. It also does this on
+the lock screen and in CarPlay.
+
+1. In the app, open **Configuration › Display › Radio stream** and fill in:
+
+   | Box | What to enter |
+   |---|---|
+   | **Station name** | Whatever you'd like it called, e.g. *Dino's Radio* |
+   | **Stream address** | At home: `http://<the Pi>:8000/<stream mount>`. Away as well: the HTTPS address through your reverse proxy, `https://radio.your-domain/<stream mount>` (see [Listening away from home](#listening-away-from-home-and-on-an-amazon-echo)). |
+   | **Now playing address** (optional) | Leave blank if the stream address is the Pi's own address: the app uses port 8091 on the same address. If you use the HTTPS address, enter the now-playing rule's address, e.g. `https://radio-info.your-domain` (see [Now playing, with pictures, for apps](#now-playing-with-pictures-for-apps)). |
+
+2. **Tap the jukebox's name at the top of the screen** to switch to the radio. The name changes to
+   the station's, and it shows the song on air.
+3. Tap the name again, or pick a song, to go back to the jukebox. Whatever was playing carries on.
+
+While the radio plays, the app shows the **cover art taken from the file the Pi is playing**, the
+title, artist and album, and a timer for the song. Your phone's copy of the music doesn't need to
+match the NAS. What you hear runs a few seconds behind the Pi because of buffering, and the app
+allows for that, so the picture and timer change with the music. If the now-playing service can't be
+reached, the app still plays the stream and shows the song's name from the stream itself.
 
 ## Troubleshooting
 

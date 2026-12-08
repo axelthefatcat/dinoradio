@@ -4,7 +4,7 @@
 #      it fades out) - the same measurement the radio makes, but much faster, several songs at once;
 #   2. when the singing starts, by separating the vocals from the first 90 seconds with Demucs.
 #
-#   bash analyse-music.sh "/Volumes/music/Jukebox"
+#   bash analyse-music.sh "/Volumes/music/<your music folder>"
 #
 # Point it at the folder the radio plays (the NAS share, connected in Finder). It writes
 # dinoradio-levels.tsv and dinoradio-vocals.tsv into that folder as it goes; the radio reads them in by
