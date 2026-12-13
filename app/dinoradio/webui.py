@@ -118,7 +118,7 @@ PAGE = r"""<!DOCTYPE html>
     font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
   body { display: flex; flex-direction: column; }
   .top { flex: 0 1 auto; overflow-y: auto; padding: 10px 22px 10px; min-height: 0; }
-  .bottom { flex: 1 1 auto; min-height: 80px;    /* the log takes whatever height is left */ display: flex; flex-direction: column;
+  .bottom { flex: 1 1 0; min-height: 80px;    /* the log takes whatever height is left, however long it gets */ display: flex; flex-direction: column;
     border-top: 1px solid var(--line); background: #080a16; }
   header { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; margin-bottom: 10px; }
   h1 { margin: 0; font-size: 24px; letter-spacing: .02em;
@@ -189,7 +189,7 @@ PAGE = r"""<!DOCTYPE html>
   .loghead { display: flex; justify-content: space-between; align-items: center; padding: 6px 14px;
     font-size: 11px; letter-spacing: .16em; text-transform: uppercase; color: var(--muted); border-bottom: 1px solid #1a1e3a; }
   .loghead label { letter-spacing: normal; text-transform: none; font-size: 12px; }
-  #log { flex: 1; overflow-y: auto; padding: 6px 14px 10px; font: 12.5px/1.5 ui-monospace, "Cascadia Mono", Consolas, monospace; }
+  #log { flex: 1 1 0; min-height: 0; overflow-y: auto; padding: 6px 14px 10px; font: 12.5px/1.5 ui-monospace, "Cascadia Mono", Consolas, monospace; }
   #log .l { white-space: pre-wrap; word-break: break-word; }
   #log .t { color: #6b7199; }
   #log .WARNING { color: var(--amber); } #log .ERROR, #log .CRITICAL { color: var(--red); }
