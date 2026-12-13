@@ -127,7 +127,9 @@ class Weather:
             log.info("weather location: %s (%.3f, %.3f)", name, lat, lon)
             return name, lat, lon
         except Exception as e:
-            self.message = f"Couldn't look up the location ({e})"
+            self.next_due = datetime.datetime.now() + datetime.timedelta(minutes=10)
+            self.message = f"Couldn't look up the location ({e}) - trying again at {self.next_due:%H:%M}"
+            log.warning(self.message)
             return None
 
     def forecast(self, lat, lon) -> dict:
@@ -198,7 +200,9 @@ class Weather:
         try:
             line = self.script(self.forecast(lat, lon), self.s.weather_name or name)
         except Exception as e:
-            self.message = f"Weather unavailable ({e}) - next at about {self.next_due:%H:%M}"
+            # usually a passing hiccup at the weather service - try again soon rather than next hour
+            self.next_due = datetime.datetime.now() + datetime.timedelta(minutes=10)
+            self.message = f"Weather unavailable ({e}) - trying again at {self.next_due:%H:%M}"
             log.warning(self.message)
             return None
         self.last_line = line
