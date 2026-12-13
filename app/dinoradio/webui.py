@@ -117,30 +117,51 @@ PAGE = r"""<!DOCTYPE html>
   html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
     font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
   body { display: flex; flex-direction: column; }
-  .top { flex: 3 1 0; overflow-y: auto; padding: 18px 22px 12px; min-height: 0; }
-  .bottom { flex: 1 1 0; min-height: 140px; display: flex; flex-direction: column;
+  .top { flex: 0 1 auto; overflow-y: auto; padding: 10px 22px 10px; min-height: 0; }
+  .bottom { flex: 1 1 auto; min-height: 80px;    /* the log takes whatever height is left */ display: flex; flex-direction: column;
     border-top: 1px solid var(--line); background: #080a16; }
-  header { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; margin-bottom: 16px; }
-  h1 { margin: 0; font-size: 26px; letter-spacing: .02em;
+  header { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; margin-bottom: 10px; }
+  h1 { margin: 0; font-size: 24px; letter-spacing: .02em;
     background: linear-gradient(90deg, var(--blue), var(--violet), var(--pink));
     -webkit-background-clip: text; background-clip: text; color: transparent; }
   .badge { font-weight: 700; font-size: 12px; letter-spacing: .12em; padding: 4px 10px; border-radius: 99px; }
   .onair { background: rgba(61,220,132,.15); color: var(--green); border: 1px solid var(--green); }
   .standby { background: rgba(245,165,36,.15); color: var(--amber); border: 1px solid var(--amber); }
   .off { background: rgba(255,90,95,.15); color: var(--red); border: 1px solid var(--red); }
-  .grid { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); gap: 16px; }
-  @media (max-width: 820px) { .grid { grid-template-columns: 1fr; } }
-  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 16px 18px; }
+  .grid { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); gap: 14px; }
+  /* the right-hand box takes its height from the left-hand column (coming up + now + just played) */
+  .side { position: relative; min-height: 420px; }
+  .card.tabbox { position: absolute; inset: 0; display: flex; flex-direction: column; padding: 0; overflow: hidden; }
+  .tabs { display: flex; border-bottom: 1px solid var(--line); flex: 0 0 auto; }
+  .tabs button { flex: 1; border-radius: 0; background: transparent; color: var(--muted); padding: 11px 10px;
+    font-size: 12px; letter-spacing: .16em; text-transform: uppercase; border-bottom: 2px solid transparent; }
+  .tabs button[aria-selected=true] { color: var(--text); border-bottom-color: var(--pink); background: var(--panel2); }
+  .tabs button:first-child { border-top-left-radius: 14px; }
+  .tabs button:last-child { border-top-right-radius: 14px; }
+  .pane { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 12px 16px 14px; }
+  .pane .mixtools button { padding: 6px 16px; }
+  .pane .mixtools input[type=search] { padding: 5px 10px; }
+  .pane[hidden] { display: none; }
+  #paneMix:not([hidden]) { display: flex; flex-direction: column; }
+  #paneMix .genres { flex: 1 1 0; min-height: 56px; max-height: none; align-content: flex-start; }
+  #paneMix > * { flex-shrink: 0; }
+  #paneMix > .genres { flex-shrink: 1; }
+  @media (max-width: 820px) {
+    .grid { grid-template-columns: 1fr; }
+    .side { min-height: 0; }
+    .card.tabbox { position: static; height: 80vh; }
+  }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 12px 16px; }
   .label { font-size: 11px; letter-spacing: .16em; text-transform: uppercase; color: var(--muted); margin-bottom: 6px; }
-  .now-title { font-size: 26px; font-weight: 700; line-height: 1.2; }
-  .now-artist { font-size: 18px; color: var(--muted); margin-top: 2px; }
+  .now-title { font-size: 23px; font-weight: 700; line-height: 1.2; }
+  .now-artist { font-size: 17px; color: var(--muted); margin-top: 1px; }
   .chip { display: inline-block; font-size: 12px; font-weight: 700; padding: 2px 8px; border-radius: 6px;
     background: rgba(245,165,36,.16); color: var(--amber); margin-left: 6px; vertical-align: middle; }
-  .dj { margin-top: 10px; font-style: italic; color: #cfd3ff; border-left: 3px solid var(--violet); padding-left: 10px; }
-  .grid > div > .card + .card { margin-top: 16px; }
+  .dj { margin-top: 8px; font-style: italic; color: #cfd3ff; border-left: 3px solid var(--violet); padding-left: 10px; }
+  .grid > div > .card + .card { margin-top: 12px; }
   .nowcard { border-color: var(--violet); box-shadow: 0 0 0 1px rgba(138,92,246,.35), 0 8px 30px rgba(138,92,246,.12); }
   .hint { text-transform: none; letter-spacing: normal; font-size: 11px; color: #6b7199; margin-left: 6px; }
-  .prog { margin-top: 12px; }
+  .prog { margin-top: 8px; }
   .prog .bar { height: 5px; }
   .progt { display: flex; justify-content: space-between; font-size: 12px; color: var(--muted);
     font-variant-numeric: tabular-nums; margin-top: 3px; }
@@ -150,7 +171,8 @@ PAGE = r"""<!DOCTYPE html>
   ol.tl .what { flex: 1; min-width: 0; }
   ol.tl .a { color: var(--muted); }
   ol.tl .in { color: #6b7199; font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }
-  .player { display: flex; align-items: center; gap: 14px; margin-top: 16px; }
+  .player { display: flex; align-items: center; gap: 14px; margin-top: 10px; }
+  .player button { padding: 7px 18px; }
   button { font: inherit; font-weight: 700; border: 0; border-radius: 99px; padding: 10px 20px; cursor: pointer;
     color: white; background: linear-gradient(90deg, var(--violet), var(--pink)); }
   button:focus-visible { outline: 3px solid var(--blue); outline-offset: 2px; }
@@ -161,7 +183,7 @@ PAGE = r"""<!DOCTYPE html>
   .bar { height: 6px; background: var(--panel2); border-radius: 99px; overflow: hidden; margin-top: 4px; }
   .bar i { display: block; height: 100%; background: linear-gradient(90deg, var(--blue), var(--violet)); width: 0; }
   ol { margin: 0; padding-left: 0; list-style: none; }
-  ol li { display: flex; gap: 10px; padding: 4px 0; border-bottom: 1px solid #20254a; font-size: 14px; }
+  ol li { display: flex; gap: 10px; padding: 3px 0; border-bottom: 1px solid #20254a; font-size: 14px; }
   ol li .when { color: var(--muted); font-variant-numeric: tabular-nums; }
   ol li .sb { color: var(--amber); font-size: 12px; }
   .loghead { display: flex; justify-content: space-between; align-items: center; padding: 6px 14px;
@@ -225,9 +247,13 @@ PAGE = r"""<!DOCTYPE html>
         <ol class="tl" id="played"><li class="muted">Nothing yet</li></ol>
       </div>
     </div>
-    <div>
-    <div class="card" id="mixCard">
-      <div class="label">Mix</div>
+    <div class="side">
+    <div class="card tabbox">
+      <div class="tabs" role="tablist">
+        <button type="button" role="tab" id="tabMix" aria-controls="paneMix" aria-selected="true">Mix</button>
+        <button type="button" role="tab" id="tabStation" aria-controls="paneStation" aria-selected="false">Station</button>
+      </div>
+      <div class="pane" id="paneMix" role="tabpanel" aria-labelledby="tabMix">
       <div class="muted" style="margin-bottom:6px">Play</div>
       <div class="mixrow" id="groups"></div>
       <div class="muted" style="margin-bottom:6px">Decades <span id="decadeSummary"></span></div>
@@ -250,9 +276,8 @@ PAGE = r"""<!DOCTYPE html>
         <span class="muted" id="mixCount"></span>
       </div>
       <div id="mixMsg"></div>
-    </div>
-    <div class="card" style="margin-top:16px">
-      <div class="label">Station</div>
+      </div>
+      <div class="pane" id="paneStation" role="tabpanel" aria-labelledby="tabStation" hidden>
       <div class="stats">
         <div>NAS</div><div id="nas"></div>
         <div>Library</div><div id="library"></div>
@@ -269,6 +294,7 @@ PAGE = r"""<!DOCTYPE html>
         <div>Up for</div><div id="uptime"></div>
         <div>Stream</div><div id="stream" style="word-break:break-all"></div>
       </div>
+      </div>
     </div>
     </div>
   </div>
@@ -279,6 +305,19 @@ PAGE = r"""<!DOCTYPE html>
 </div>
 <script>
 const $ = id => document.getElementById(id);
+
+// Mix / Station tabs (the choice is remembered in this browser)
+function showTab(name) {
+  for (const [t, pane] of [["Mix", "paneMix"], ["Station", "paneStation"]]) {
+    const on = t === name;
+    $("tab" + t).setAttribute("aria-selected", on);
+    $(pane).hidden = !on;
+  }
+  try { localStorage.setItem("dinoradio-tab", name); } catch (e) {}
+}
+$("tabMix").onclick = () => showTab("Mix");
+$("tabStation").onclick = () => showTab("Station");
+try { if (localStorage.getItem("dinoradio-tab") === "Station") showTab("Station"); } catch (e) {}
 const audio = $("audio");
 let streamUrl = "";
 let playing = false;
