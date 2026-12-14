@@ -9,6 +9,7 @@ import datetime
 import ipaddress
 import logging
 import os
+import re
 import socket
 import threading
 import time
@@ -101,8 +102,14 @@ class Listeners:
                 connected = int(f.get("connected") or 0)
             except ValueError:
                 connected = 0
+            agent, ip = f.get("useragent") or "", f.get("ip", "")
+            key = None
+            m = re.search(r" \[key:(.*?)\|ip:(.*?)\]$", agent)
+            if m:                                   # came in through the listening-key gate
+                key, ip, agent = m.group(1), m.group(2), agent[:m.start()]
+            who = describe(agent) + (f" ({key})" if key else "")
             out.append({"id": f.get("id") or el.get("id") or f.get("ip", ""),
-                        "who": describe(f.get("useragent")), "where": self._where(f.get("ip", "")),
+                        "who": who, "where": self._where(ip),
                         "since": time.time() - connected})
         self.message = ""
         return out

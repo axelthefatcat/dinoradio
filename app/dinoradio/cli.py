@@ -24,6 +24,8 @@ HELP = """Dino's Radio
   dinoradio update          Update to the latest version from GitHub (same as: update-radio)
   dinoradio log             Watch the station's log (Ctrl+C to stop)
   dinoradio stream          Show the stream address for players and Alexa
+  dinoradio keys            Listening keys for outside the house:  keys add "Kitchen Echo"
+                            keys off NAME | keys on NAME | keys remove NAME
 """
 
 
@@ -121,6 +123,8 @@ def main():
         n = rest.strip() or "25"
         subprocess.call(["sudo", "-u", "dinoradio", sys.executable, "-m", "dinoradio.brain", "--fill-standby", n],
                         cwd=config.APP_DIR)
+    elif cmd == "keys":
+        show_keys(args[1:])
     elif cmd == "stream":
         tail = json.loads(ask("status"))["stream"].split(":", 2)[-1]     # "8000/radio-xxxx"
         host = socket.gethostname()
@@ -131,6 +135,33 @@ def main():
     else:
         print(HELP)
         sys.exit(1)
+
+
+def show_keys(args):
+    verb = (args[0].lower() if args else "list")
+    reply = json.loads(ask("keys " + " ".join([verb] + args[1:]).strip()))
+    if reply.get("ok") is False:
+        sys.exit(reply.get("message", "That didn't work."))
+    st = json.loads(ask("keys list"))
+    base = st.get("address") or "https://<your HTTPS address>"
+    if verb in ("add", "on", "off", "remove", "delete"):
+        k = reply["key"]
+        print({"add": "Added", "on": "Switched on", "off": "Switched off (anyone using it was cut off)",
+               "remove": "Removed", "delete": "Removed"}[verb] + f": {k['name']}")
+        if verb == "add":
+            print(f"Its link:  {base}/listen/{k['key']}")
+        return
+    if not st["keys"]:
+        print('No listening keys yet. Add one with:  dinoradio keys add "Kitchen Echo"')
+        return
+    for k in st["keys"]:
+        state = "on " if k["on"] else "OFF"
+        now = f"  - {k['listening']} listening now" if k.get("listening") else ""
+        last = f"  (last used {k['last_used']}{', ' + k['last_from'] if k.get('last_from') else ''})" if k.get("last_used") else ""
+        print(f"  [{state}] {k['name']}{now}{last}")
+        print(f"        {base}/listen/{k['key']}")
+    if not st.get("address"):
+        print("\nSet the address on the status page (Station tab) to see whole links.")
 
 
 def restart():

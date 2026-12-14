@@ -442,6 +442,7 @@ cat <<EOF
 
    Status page:      http://$IP:8080   (live status, a player and the log)
    Now playing:      http://$IP:8091/nowplaying.json   (read-only, for apps)
+   Listening keys:   http://$IP:8092/listen/<key>   (point the HTTPS reverse proxy here - see the README)
    Check on it:      dinoradio status
    Watch it work:    dinoradio log
    All commands:     dinoradio help

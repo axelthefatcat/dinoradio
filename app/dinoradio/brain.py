@@ -17,7 +17,7 @@ import time
 
 from mutagen.mp3 import MP3
 
-from . import backup, config, listeners, names, nowplaying, voices, webui
+from . import backup, config, gate, listeners, names, nowplaying, voices, webui
 from .charts import Charts
 from .db import connect
 from .dj import DJ
@@ -65,6 +65,7 @@ class Brain:
         self.reminded = set()           # (end of turn, minutes) reminders already given
         self.voices.filler = self._lines_to_voice_ahead
         self.listeners = listeners.Listeners(settings, self.stop)
+        self.gate = gate.Gate(settings)
         self.plan = collections.deque()  # songs chosen in advance: {"row", "talk", "back", "prev_id", "ident"}
         self.plan_lock = threading.RLock()
         self.vocals_mtime = 0.0
@@ -112,6 +113,8 @@ class Brain:
             threading.Thread(target=self._keep_running, args=(target,), daemon=True, name=target.__name__).start()
         if self.s.web_port:
             threading.Thread(target=webui.serve, args=(self, self.s.web_port), daemon=True, name="web").start()
+        if self.s.gate_port:
+            threading.Thread(target=self.gate.serve, daemon=True, name="gate").start()
         if self.s.public_port:
             threading.Thread(target=nowplaying.serve, args=(self, self.s.public_port), daemon=True,
                              name="nowplaying").start()
@@ -798,6 +801,7 @@ class Brain:
             "coming_up": [self._coming(p) for p in list(self.plan)],
             "upcoming": self._upcoming(5),
             "listeners": self.listeners.status(),
+            "keys": self.gate.status(),
             "standby_tracks": len(config.standby_tracks(self.s)),
             "standby_messages": len(self._standby_messages()),
             "backup": self.backup_message,
@@ -893,6 +897,11 @@ class Brain:
         cmd, _, arg = line.strip().partition(" ")
         if cmd == "status":
             return json.dumps(self.status())
+        if cmd == "keys":
+            try:
+                return json.dumps(self.gate.command(arg))
+            except ValueError as e:
+                return json.dumps({"ok": False, "message": str(e)})
         if cmd == "skip":
             self.engine.skip()
             return "Skipped."

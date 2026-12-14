@@ -473,22 +473,50 @@ the stick is ever missing.
 
 ## Listening away from home and on an Amazon Echo
 
-An Echo needs an **HTTPS** address for a stream. Put a reverse proxy in front of the Pi's
-Icecast. A Synology NAS can do this in **Control Panel › Login Portal › Advanced › Reverse
-Proxy**, sending `https://radio.your-domain` to `http://<the Pi>:8000`. Then use
-`https://radio.your-domain/<stream mount>` as the stream URL in a simple Alexa skill (an
-AudioPlayer skill that plays one stream). There's a step-by-step guide, with the skill code, at
+An Echo needs an **HTTPS** address for a stream, so put a reverse proxy in front of the Pi. A
+Synology NAS can do this in **Control Panel › Login Portal › Advanced › Reverse Proxy**. Then use
+the address in a simple Alexa skill (an AudioPlayer skill that plays one stream). There's a
+step-by-step guide, with the skill code, at
 [echo-home-stream](https://github.com/axelthefatcat/echo-home-stream).
 
-The same `https://radio.your-domain/<stream mount>` address works anywhere: in a phone's browser,
-in VLC, or in any internet-radio app that takes a stream address. Each listener uses about
-0.2 Mbit/s of your home upload at 192 kbps. The status page shows how many people are listening
-and on what; those coming through the reverse proxy all show as "via the NAS", because that's where
-they reach the Pi from.
+### Listening keys: only the people you choose
 
-The stream mount (`radio-…`) is random and works like a password, so keep it private. The
-installer hides it from Icecast's public status pages. Don't put the status page (port 8080) on
-the internet: it has no login, it can change the mix, and it's meant for your home network.
+Without a key, anyone who learns the stream's address can listen. Alexa can't send a username or
+password with a stream, so the check goes in the link itself. Each device or person gets their own
+**listening key**, a link like this:
+
+    https://radio.your-domain/listen/kitchen-echo-cvp5rtsqmh52hf
+
+Only links with a key that's switched on can play the stream from outside. Any key can be switched
+off at any time, which also cuts off anyone listening with it straight away, without affecting
+anyone else.
+
+1. **Point the reverse proxy at the key gate.** Send `https://radio.your-domain` to
+   `http://<the Pi>:8092` (not Icecast's port 8000). From then on, the stream's own address
+   (`/<stream mount>`) no longer works from outside; only `/listen/<key>` does. On your home
+   network, `http://<the Pi>:8000/<stream mount>` still works as before.
+2. **Add a key for each device or person.** On the status page, open the **Station** tab. Under
+   **Listening keys**, enter your HTTPS address once (it's only used to show whole links), type a
+   name such as *Kitchen Echo* and click **Add key**. **Copy link** gives you the link to use.
+3. **Put each link where it's needed:** in the Alexa skill (in place of the old stream address), in
+   the iPhone app's **Stream address**, in VLC, and so on.
+
+The status page shows, for each key, whether it's in use now and when and where it was last used
+(at home or away from home). The listener list names the key, e.g. *Amazon Echo (Kitchen Echo)*.
+The same works over SSH:
+
+    dinoradio keys                       # list them, with their links
+    dinoradio keys add "Kitchen Echo"    # a new key, and its link
+    dinoradio keys off "Kitchen Echo"    # switch off (and cut off anyone using it)
+    dinoradio keys on "Kitchen Echo"
+    dinoradio keys remove "Kitchen Echo"
+
+Keys are about 70 random bits, wrong guesses are slowed down, and the keys are kept in a file only
+the radio can read. Each listener uses about 0.2 Mbit/s of your home upload at 192 kbps.
+
+Don't put the status page (port 8080) on the internet: it has no login, it can change the mix and
+it shows the keys. It's meant for your home network. Keep the now-playing service (port 8091) on its
+own reverse-proxy rule (below). That one is read-only.
 
 ## Now playing, with pictures, for apps
 

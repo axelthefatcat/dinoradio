@@ -77,6 +77,17 @@ def serve(brain, port: int):
 
         def do_POST(self):
             url = urlparse(self.path)
+            if url.path == "/api/keys":
+                try:
+                    n = int(self.headers.get("Content-Length") or 0)
+                    if n > 2000:
+                        raise ValueError("too big")
+                    cmd = str(json.loads(self.rfile.read(n) or b"{}").get("cmd") or "")
+                    reply = brain.gate.command(cmd)
+                    code = 200
+                except ValueError as e:
+                    reply, code = {"ok": False, "message": str(e)}, 400
+                return self._send(json.dumps(reply), "application/json", code)
             if url.path != "/api/live":
                 return self._send("Not found", "text/plain", 404)
             try:
@@ -142,6 +153,19 @@ PAGE = r"""<!DOCTYPE html>
   .pane .mixtools button { padding: 6px 16px; }
   .pane .mixtools input[type=search] { padding: 5px 10px; }
   .pane[hidden] { display: none; }
+  .small { font-size: 12px; }
+  .keys input[type=text] { background: var(--panel2); border: 1px solid var(--line); color: var(--text);
+    border-radius: 8px; padding: 5px 9px; font: inherit; }
+  #keyAddr { width: 230px; margin: 4px 4px 6px 0; }
+  .keys button.small, .keyrow button { padding: 4px 10px; font-size: 12px; }
+  .keyrow { display: grid; grid-template-columns: 1fr auto; gap: 2px 10px; padding: 7px 0; border-bottom: 1px solid var(--line); }
+  .keyrow .kn { font-weight: 600; }
+  .keyrow .kn .koff { color: var(--red); font-weight: 400; margin-left: 6px; font-size: 12px; }
+  .keyrow .kl { grid-column: 1 / -1; font: 12px ui-monospace, Consolas, monospace; color: var(--muted); word-break: break-all; }
+  .keyrow .kb { display: flex; gap: 6px; }
+  .keyadd { display: flex; gap: 8px; margin-top: 10px; }
+  .keyadd button { padding: 6px 16px; }
+  .keyadd input { flex: 1; min-width: 0; }
   #paneMix:not([hidden]) { display: flex; flex-direction: column; }
   #paneMix .genres { flex: 1 1 0; min-height: 56px; max-height: none; align-content: flex-start; }
   #paneMix > * { flex-shrink: 0; }
@@ -293,6 +317,16 @@ PAGE = r"""<!DOCTYPE html>
         <div>Backup</div><div id="backup"></div>
         <div>Up for</div><div id="uptime"></div>
         <div>Stream</div><div id="stream" style="word-break:break-all"></div>
+      </div>
+      <div class="keys">
+        <div class="label" style="margin-top:16px">Listening keys <span class="hint">the way in from outside the house</span></div>
+        <div class="muted small">Your HTTPS address:
+          <input id="keyAddr" type="text" placeholder="https://radio.your-domain" spellcheck="false">
+          <button type="button" id="keyAddrSave" class="small ghost">Save</button></div>
+        <div id="keyList"></div>
+        <div class="keyadd"><input id="keyName" type="text" placeholder="New key, e.g. Kitchen Echo" maxlength="40">
+          <button type="button" id="keyAdd">Add key</button></div>
+        <div id="keyMsg" class="muted small"></div>
       </div>
       </div>
     </div>
@@ -467,6 +501,56 @@ function drawProgress() {
 }
 setInterval(drawProgress, 1000);
 
+// Listening keys (Station tab)
+let keysSig = "";
+async function keyCmd(cmd) {
+  const r = await fetch("/api/keys", {method: "POST", headers: {"Content-Type": "application/json"},
+                                     body: JSON.stringify({cmd})});
+  const d = await r.json();
+  $("keyMsg").textContent = d.ok === false ? d.message : "";
+  keysSig = "";
+  refresh();
+  return d;
+}
+function drawKeys(k) {
+  if (!k) return;
+  const sig = JSON.stringify(k);
+  if (sig === keysSig) return;
+  keysSig = sig;
+  if (document.activeElement !== $("keyAddr")) $("keyAddr").value = k.address || "";
+  const base = k.address || "https://<your address>";
+  $("keyList").innerHTML = k.keys.length ? k.keys.map(x => {
+    const link = base + "/listen/" + x.key;
+    const now = x.listening ? ` · <span style="color:var(--green)">${x.listening} listening</span>` : "";
+    const last = x.last_used ? ` · last used ${esc(x.last_used)}${x.last_from ? ", " + esc(x.last_from) : ""}` : " · not used yet";
+    return `<div class="keyrow"><div><span class="kn">${esc(x.name)}${x.on ? "" : '<span class="koff">switched off</span>'}</span>` +
+      `<span class="muted small">${now}${last}</span></div>` +
+      `<div class="kb"><button type="button" class="ghost" data-copy="${esc(link)}">Copy link</button>` +
+      `<button type="button" class="ghost" data-k="${esc(x.name)}" data-v="${x.on ? "off" : "on"}">${x.on ? "Switch off" : "Switch on"}</button>` +
+      `<button type="button" class="ghost" data-k="${esc(x.name)}" data-v="remove">Remove</button></div>` +
+      `<div class="kl">${esc(link)}</div></div>`;
+  }).join("") : '<div class="muted small" style="margin-top:6px">No keys yet - add one for each device or person.</div>';
+}
+$("keyList").addEventListener("click", async e => {
+  const b = e.target.closest("button");
+  if (!b) return;
+  if (b.dataset.copy) {
+    try { await navigator.clipboard.writeText(b.dataset.copy); $("keyMsg").textContent = "Link copied."; }
+    catch (err) { $("keyMsg").textContent = "Select the link under the name and copy it."; }
+    return;
+  }
+  if (b.dataset.v === "remove" && !confirm("Remove the key for " + b.dataset.k + "? Anyone using it is cut off.")) return;
+  keyCmd(b.dataset.v + " " + b.dataset.k);
+});
+$("keyAdd").onclick = async () => {
+  const n = $("keyName").value.trim();
+  if (!n) return;
+  const d = await keyCmd("add " + n);
+  if (d.ok !== false) { $("keyName").value = ""; $("keyMsg").textContent = "Added - copy its link and put it in the player."; }
+};
+$("keyName").addEventListener("keydown", e => { if (e.key === "Enter") $("keyAdd").click(); });
+$("keyAddrSave").onclick = () => keyCmd("address " + $("keyAddr").value.trim());
+
 async function refresh() {
   try {
     const r = await fetch("/api/status", {cache: "no-store"});
@@ -483,6 +567,7 @@ async function refresh() {
     $("nowDj").textContent = now.dj ? "“" + now.dj + "”" : "";
     prog = now.length ? {el: now.elapsed, len: now.length, at: Date.now()} : null;
     drawProgress();
+    drawKeys(s.keys);
     const up = s.upcoming || [];
     $("upcoming").innerHTML = up.length ? up.map((c, n) => [c, n]).reverse().map(([c, n]) => {   // the next song sits just above Now playing
 
