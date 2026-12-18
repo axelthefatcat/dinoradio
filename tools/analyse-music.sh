@@ -2,7 +2,7 @@
 # Analyses a music library for Dino's Radio, on a Mac (Apple Silicon is quickest):
 #   1. the volume and the shape of every song (how loud it is, where the sound starts and ends, whether
 #      it fades out) - the same measurement the radio makes, but much faster, several songs at once;
-#   2. the tempo (beats per minute), from two minutes from the middle of each song;
+#   2. the tempo (beats per minute), with DeepRhythm - a model trained to tell 70 from 140 BPM;
 #   3. when the singing starts, by separating the vocals from the first 90 seconds with Demucs.
 #
 #   bash analyse-music.sh "/Volumes/music/<your music folder>"
@@ -28,9 +28,9 @@ if [ ! -f "$VENV/.ready" ]; then
   VIRTUAL_ENV="$VENV" uv pip install "demucs>=4.1" imageio-ffmpeg numpy
   touch "$VENV/.ready"
 fi
-if ! "$VENV/bin/python" -c "import librosa" >/dev/null 2>&1; then
-  echo "== Installing the tempo finder (librosa) - once"
-  VIRTUAL_ENV="$VENV" uv pip install "librosa>=0.10"
+if ! "$VENV/bin/python" -c "import librosa, deeprhythm" >/dev/null 2>&1; then
+  echo "== Installing the tempo finder (DeepRhythm) - once"
+  VIRTUAL_ENV="$VENV" uv pip install "librosa>=0.10" deeprhythm
 fi
 export PYTORCH_ENABLE_MPS_FALLBACK=1
 caffeinate -i "$VENV/bin/python" - "$LIB" <<'PY'
@@ -187,8 +187,23 @@ def levels(ff):
 
 
 # ------------------------------------------------------------------ 2. tempo
-def tempo_of(path, ff):
-    """Beats per minute, from up to two minutes from 30 seconds in (past any slow intro). None if not found."""
+TEMPO_SR = 22050
+
+
+def decode_mono(path, ff, start="0", seconds=None):
+    """A song (or part of it) as mono float32 at 22.05 kHz, or None."""
+    cmd = [ff, "-v", "error", "-nostdin", "-ss", start, "-i", path]
+    if seconds:
+        cmd += ["-t", str(seconds)]
+    r = subprocess.run(cmd + ["-vn", "-f", "f32le", "-ac", "1", "-ar", str(TEMPO_SR), "-"], capture_output=True)
+    if r.returncode != 0 or len(r.stdout) < TEMPO_SR * 4 * 10:          # under 10 seconds: no use
+        return None
+    return np.frombuffer(r.stdout, np.float32).copy()
+
+
+def tempo_simple(path, ff):
+    """The fallback if DeepRhythm can't run: beat tracking (sometimes reads half or double the speed).
+    Beats per minute, from up to two minutes from 30 seconds in (past any slow intro). None if not found."""
     import librosa
     sr = 22050
     y = None
@@ -216,26 +231,50 @@ def tempo_of(path, ff):
 def tempo(ff):
     out_path = os.path.join(LIB, "dinoradio-tempo.tsv")
     done = done_in(out_path, 2)
-    todo = [s for s in songs_in(LIB) if done.get(s[0]) != s[2]]
-    print(f"\n== 2. Tempo: {len(done)} songs already done, {len(todo)} to do", flush=True)
+    how = done_in(out_path, 3)              # which method each was measured with
+    # DeepRhythm, a model trained on real songs, rarely mistakes a song for half or double its speed;
+    # if it can't run, simple beat tracking is used instead (and those songs are redone when it can)
+    model = None
+    try:
+        import warnings
+        warnings.filterwarnings("ignore")
+        from deeprhythm import DeepRhythmPredictor
+        model = DeepRhythmPredictor(quiet=True)
+    except Exception as e:
+        print(f"  (DeepRhythm didn't start: {e} - using simple beat tracking)", flush=True)
+    method = "dr" if model is not None else "simple"
+    songs = songs_in(LIB)
+    todo = [s for s in songs if done.get(s[0]) != s[2] or (method == "dr" and how.get(s[0]) != "dr")]
+    print(f"\n== 2. Tempo: {len(songs) - len(todo)} songs already done, {len(todo)} to do", flush=True)
     if not todo:
         return
-    out = opened(out_path, "# Dino's Radio: tempo. path<TAB>beats per minute (blank = none found)<TAB>size")
+    out = opened(out_path, "# Dino's Radio: tempo. path<TAB>beats per minute (blank = none found)<TAB>size<TAB>method")
     started, count = time.time(), 0
 
-    def one(song):
+    def load(song):                          # decoding runs ahead in threads; the model takes them in turn
         rel, full, size = song
         try:
-            return song, tempo_of(full, ff), None
+            if model is None:
+                return song, tempo_simple(full, ff), None
+            return song, decode_mono(full, ff), None
         except Exception as e:
             return song, None, e
 
-    with concurrent.futures.ThreadPoolExecutor(max(2, min(6, (os.cpu_count() or 4) // 2))) as pool:
-        for (rel, full, size), bpm, err in pool.map(one, todo):
+    with concurrent.futures.ThreadPoolExecutor(4) as pool:
+        for (rel, full, size), got, err in pool.map(load, todo):
             if err is not None:
                 print(f"  skipped {rel}: {err}")
                 continue
-            out.write(f"{rel}\t{'' if bpm is None else bpm}\t{size}\n")
+            bpm = got
+            if model is not None:
+                bpm = None
+                if got is not None:
+                    try:
+                        bpm = round(float(model.predict_from_audio(got, TEMPO_SR)), 1)
+                    except Exception as e:
+                        print(f"  skipped {rel}: {e}")
+                        continue
+            out.write(f"{rel}\t{'' if not bpm else bpm}\t{size}\t{method}\n")
             out.flush()
             count += 1
             progress(count, len(todo), started, rel, f"{bpm:.0f} BPM" if bpm else "no beat found")

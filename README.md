@@ -179,9 +179,10 @@ Once songs have a tempo, the radio uses it even when no tempo is chosen in the M
 - **The DJ notices:** on the occasions it does go from chilled to upbeat, or back, the DJ sometimes
   says so (*"Let's pick up the pace."*, *"Let's slow things down a little."*).
 
-A song's own BPM tag always wins. Otherwise the tempo comes from the Mac analysis. Tempo detection
-is usually right, but now and then it reads a song at half or double its real speed, most often
-slow ballads and laid-back reggae. To correct one, give it a BPM tag. To turn these off, or change
+A song's own BPM tag always wins. Otherwise the tempo comes from the Mac analysis, which uses
+[DeepRhythm](https://github.com/bleugreen/deeprhythm), a model trained on real songs. Simple beat
+counting often reads a slow ballad at double speed, or a fast song at half; DeepRhythm is trained to
+tell them apart and rarely does. If it gets one wrong, give that song a BPM tag. To turn these off, or change
 the night hours, edit `smooth_tempo`, `calmer_at_night`, `night_from_hour` and `night_to_hour`
 under `[mix]`, and `pace_line_chance` under `[dj]`, with `dinoradio settings`.
 
@@ -310,8 +311,10 @@ usual. Running the analysis on a Mac adds three things:
 - **When the singing starts**, so the DJ can talk up each intro and finish just before the vocals.
   This means pulling the vocals out of the music with [Demucs](https://github.com/adefossez/demucs).
   That takes seconds a song on a Mac, but would take about an hour a song on a Pi.
-- **The tempo** of each song (beats per minute), for the Tempo buttons, a smoother running order
-  and calmer nights (see [Changing the mix](#changing-the-mix)). Under a second a song.
+- **The tempo** of each song (beats per minute), with DeepRhythm, for the Tempo buttons, a smoother
+  running order and calmer nights (see [Changing the mix](#changing-the-mix)). About a second a song.
+  If DeepRhythm can't run, it counts the beats the simple way instead, and redoes those songs the next
+  time DeepRhythm works.
 
 It writes its results into three text files in the music folder. The radio picks them up by itself.
 If a file is missing, half-copied or damaged, the radio skips it and tries again later. Songs the
@@ -365,7 +368,7 @@ it, choose **Open**, then click **Open** again. After that, a double-click is en
 4. **The first time only**, it downloads the tools: about 2 GB, 10–20 minutes on a good connection.
 5. Then it works through three passes, showing progress as it goes:
    - **Volume and endings:** every song it hasn't measured before.
-   - **Tempo:** every song without one, several at a time. Under a second a song.
+   - **Tempo:** every song without one. About a second a song.
    - **When the singing starts:** a few seconds a song on Apple Silicon. Allow a few hours for a big
      library.
 
