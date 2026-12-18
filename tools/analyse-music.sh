@@ -518,6 +518,7 @@ try:
     if MODE == "--write-tags":
         write_tags()
     else:
+        print("Looking through the music folder (a few minutes for a big library on the network)...", flush=True)
         levels(ff)
         tempo(ff)
         vocals(ff)
