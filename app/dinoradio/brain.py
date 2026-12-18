@@ -23,7 +23,7 @@ from .db import connect
 from .dj import DJ
 from .engine import Engine
 from .library import Library
-from .picker import GROUPS as PICKER_GROUPS, Picker, _CHRISTMAS
+from .picker import GROUPS as PICKER_GROUPS, Picker, _CHRISTMAS, bpm_of, tempo_of
 from .weather import Weather
 
 log = logging.getLogger("brain")
@@ -69,6 +69,7 @@ class Brain:
         self.plan = collections.deque()  # songs chosen in advance: {"row", "talk", "back", "prev_id", "ident"}
         self.plan_lock = threading.RLock()
         self.vocals_mtime = 0.0
+        self.tempo_mtime = 0.0
         self.levels_mtime = 0.0
         self._load_live()
         self.silent_for = 0             # songs since the DJ last actually spoke
@@ -220,8 +221,9 @@ class Brain:
             with open(self.LIVE_FILE) as f:
                 d = json.load(f)
             self.picker.set_live(d.get("genres") or [], d.get("groups") or list(PICKER_GROUPS), d.get("styles") or [],
-                                 d.get("not_genres") or [], d.get("not_styles") or [], d.get("decades") or [])
-            if any(d.get(k) for k in ("genres", "styles", "not_genres", "not_styles", "decades")) \
+                                 d.get("not_genres") or [], d.get("not_styles") or [], d.get("decades") or [],
+                                 d.get("tempos") or [])
+            if any(d.get(k) for k in ("genres", "styles", "not_genres", "not_styles", "decades", "tempos")) \
                     or len(self.picker.live["groups"]) < 3:
                 log.info("mix from the web page: %s", self._live_text())
         except (OSError, ValueError):
@@ -234,13 +236,16 @@ class Brain:
         if lv.get("decades"):
             groups += " from the " + ", ".join(("year unknown" if d == "unknown" else
                                                  (f"{d[2:]}s" if d < "2000" else f"{d}s")) for d in lv["decades"])
+        if lv.get("tempos"):
+            groups += ", " + " + ".join({"chilled": "chilled", "mid": "mid-tempo", "upbeat": "upbeat",
+                                         "unknown": "tempo unknown"}[t] for t in lv["tempos"])
         genres = "all genres" if not lv["genres"] else ", ".join(lv["genres"])
         styles = (", styles: " + ", ".join(lv["styles"])) if lv.get("styles") else ""
         nots = (lv.get("not_genres") or []) + (lv.get("not_styles") or [])
         nots = (", not: " + ", ".join(nots)) if nots else ""
         return f"{groups}, {genres}{styles}{nots}"
 
-    def set_live(self, genres, groups, styles=(), not_genres=(), not_styles=(), decades=()):
+    def set_live(self, genres, groups, styles=(), not_genres=(), not_styles=(), decades=(), tempos=()):
         """New genres / mix from the web page. What's playing and the song already queued after it carry on
         as they are; planned songs that no longer fit are swapped for ones that do."""
         groups = [g for g in PICKER_GROUPS if g in (groups or [])]
@@ -249,13 +254,14 @@ class Brain:
         not_genres = sorted({str(g).strip().lower() for g in (not_genres or []) if str(g).strip()} - set(genres))
         not_styles = sorted({str(g).strip().lower() for g in (not_styles or []) if str(g).strip()} - set(styles))
         decades = sorted({str(d).strip() for d in (decades or []) if str(d).strip()})
+        tempos = [str(t).strip() for t in (tempos or []) if str(t).strip()]
         if not groups:
             return False, "Choose at least one of top 10 hits, other chart hits or album tracks."
-        n = self.picker.count_matching(genres, groups, styles, not_genres, not_styles, decades)
+        n = self.picker.count_matching(genres, groups, styles, not_genres, not_styles, decades, tempos)
         if n == 0:
             return False, "No songs in the library fit that - nothing changed."
         with self.plan_lock:
-            self.picker.set_live(genres, groups, styles, not_genres, not_styles, decades)
+            self.picker.set_live(genres, groups, styles, not_genres, not_styles, decades, tempos)
             tmp = self.LIVE_FILE + ".part"
             with open(tmp, "w") as f:
                 json.dump(self.picker.live, f)
@@ -269,6 +275,10 @@ class Brain:
                 if e["back"] and (prev is None or e["prev_id"] != prev["id"]):
                     e["back"] = self.dj.back_announce(prev) if prev is not None else None
                     e["prev_id"] = prev["id"] if prev is not None else None
+                # "let's slow things down" only if it still does
+                if e.get("pace") and {tempo_of(prev) if prev is not None else "unknown",
+                                      tempo_of(e["row"])} != {"chilled", "upbeat"}:
+                    e["pace"] = None
                 prev = e["row"]
             self._plan_songs_locked()
         log.info("mix changed: %s (%d songs fit; %d planned song%s swapped)", self._live_text(), n,
@@ -282,11 +292,11 @@ class Brain:
         cat = self.picker.catalogue(genres=genres, groups=groups, decades=decades)
         lv = self.picker.live
         return {"genres": cat["genres"], "styles": cat["styles"], "styles_unread": cat["styles_unread"],
-                "decades": cat["decades"],
+                "decades": cat["decades"], "tempos": cat["tempos"],
                 "groups": cat["groups"], "chosen": lv,
                 "matching": self.picker.count_matching(lv["genres"], lv["groups"], lv.get("styles") or [],
                                                        lv.get("not_genres") or [], lv.get("not_styles") or [],
-                                                       lv.get("decades") or []),
+                                                       lv.get("decades") or [], lv.get("tempos") or []),
                 "ratio": {"top10": self.s.top10_percent, "chart": self.s.chart_percent,
                           "other": self.s.other_percent}}
 
@@ -343,9 +353,11 @@ class Brain:
         the nearest first, in the voice of whoever will be presenting when each one plays."""
         while len(self.plan) < max(1, self.s.plan_ahead):
             taken = [i.row for i in self.items.values() if i.row is not None] + [p["row"] for p in self.plan]
+            before = self.plan[-1]["row"] if self.plan else self._queued_row()
+            when = self._next_start() + sum(self._play_len(p["row"]) for p in self.plan)
             row = self.picker.pick(exclude_ids={r["id"] for r in taken},
                                    exclude_artists={names.artist_key(r["artist"]) for r in taken},
-                                   exclude_keys={r["chart_key"] for r in taken})
+                                   exclude_keys={r["chart_key"] for r in taken}, after=before, when=when)
             if row is None:
                 break
             if self.picker.ignoring_live and (self.plan or self._queued_row() is not None):
@@ -356,7 +368,7 @@ class Brain:
                 log.warning("nothing that fits the chosen mix is free to play - playing something else for now")
             row = dict(row)
             prev = self.plan[-1]["row"] if self.plan else self._queued_row()
-            entry = {"row": row, "talk": False, "back": None, "prev_id": None, "ident": None}
+            entry = {"row": row, "talk": False, "back": None, "prev_id": None, "ident": None, "pace": None}
             if self.dj.available:
                 entry["talk"] = self.dj.should_talk(Picker.group_of(row))
                 self.dj.note(entry["talk"])
@@ -365,6 +377,11 @@ class Brain:
                     entry["prev_id"] = prev["id"]
                 if entry["talk"] and random.random() * 100 < self.s.station_ident_chance:
                     entry["ident"] = random.randrange(100)       # which ident: chosen once the presenter is known
+                # a big change of pace (chilled <-> upbeat): sometimes the DJ says so
+                was, now = tempo_of(prev) if prev is not None else "unknown", tempo_of(row)
+                if entry["talk"] and {was, now} == {"chilled", "upbeat"} \
+                        and random.random() * 100 < self.s.pace_line_chance:
+                    entry["pace"] = random.choice(self.dj.pace_lines(faster=now == "upbeat"))
             self.plan.append(entry)
         if not self.dj.available:
             return
@@ -378,6 +395,8 @@ class Brain:
                 self.voices.want(e["back"], 40 + n, voice=voice)
                 if e["ident"] is not None:
                     self.voices.want(self._ident(e), 40 + n, voice=voice)
+                if e.get("pace"):
+                    self.voices.want(e["pace"], 15 + n, voice=voice)
         # the handover, in both voices, well before it's needed
         if len(self.dj.presenters) > 1:
             now_p = self.dj.presenter_at(time.time())
@@ -508,6 +527,8 @@ class Brain:
                     add(entry["back"])
                 if entry["ident"] is not None:
                     add(self._ident(entry))
+                if entry.get("pace"):
+                    add(entry["pace"])
             add(intro)
         self.silent_for = 0 if clips else self.silent_for + 1
         return clips, words
@@ -726,6 +747,13 @@ class Brain:
                         log.info("vocal starts read for %d songs", n)
                 except Exception as e:
                     log.warning("couldn't read the vocal starts file (will try again): %s", e)
+                try:
+                    self.tempo_mtime, n = self.lib.import_tempo(self.tempo_mtime)
+                    if n:
+                        self.picker.invalidate()
+                        log.info("tempo read for %d songs (measured on another computer)", n)
+                except Exception as e:
+                    log.warning("couldn't read %s (will try again): %s", self.lib.TEMPO_FILE, e)
             self.stop.wait(20)
 
     rescan_requested = None

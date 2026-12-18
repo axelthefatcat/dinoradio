@@ -24,6 +24,11 @@ chart_percent = 35                # songs that charted at 11-100
 other_percent = 15                # album tracks and songs that didn't chart
 song_repeat_hours = 72            # the same song won't play again within this many hours
 artist_gap = 15                   # an artist won't play again within this many songs
+# Tempo (from BPM tags, or measured on a Mac - see the README). Without tempos these do nothing.
+smooth_tempo = true               # favour songs near the tempo of the one before, so the pace drifts, not jumps
+calmer_at_night = true            # favour slower songs late at night...
+night_from_hour = 23              # ...from this hour...
+night_to_hour = 7                 # ...until this one
 
 [dj]
 enabled = true

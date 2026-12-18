@@ -141,9 +141,39 @@ def _open_tags(path):
 
 
 def read_extra(path: str):
-    """(comment, year) from a file's tags - the bits the quick tag reader doesn't cover."""
+    """(comment, year, bpm) from a file's tags - the bits the quick tag reader doesn't cover."""
     tags = _open_tags(path)
-    return _comment_of(tags), read_year(tags)
+    return _comment_of(tags), read_year(tags), read_bpm(tags)
+
+
+def read_bpm(tags) -> float:
+    """The tempo from a BPM tag, if the file has a sensible one; 0 if not."""
+    if not tags:
+        return 0.0
+    vals = []
+    try:
+        if hasattr(tags, "getall"):                                   # ID3
+            vals = [f.text[0] for f in tags.getall("TBPM") if getattr(f, "text", None)]
+        else:
+            for key in ("bpm", "BPM", "tmpo", "TEMPO", "tempo", "WM/BeatsPerMinute"):
+                try:
+                    v = tags.get(key) if hasattr(tags, "get") else None
+                except Exception:
+                    v = None
+                if v:
+                    vals.append(v[0] if isinstance(v, (list, tuple)) else v)
+    except Exception:
+        return 0.0
+    for v in vals:
+        if isinstance(v, bytes):
+            v = v.decode("utf-8", "replace")
+        try:
+            b = float(str(v).strip().replace(",", "."))
+        except ValueError:
+            continue
+        if 40 <= b <= 250:
+            return round(b, 1)
+    return 0.0
 
 
 def read_comment(path: str) -> str:
@@ -215,9 +245,9 @@ def read_tags(path: str, target_lufs: float):
         a, t = names.from_filename(path)
         artist = artist or a
         title = title or t
-    comment, year = read_extra(path)
+    comment, year, bpm = read_extra(path)
     return dict(artist=artist, title=title, album=album, genre=genre, duration=duration, gain=gain,
-                styles=styles_from_comment(comment), year=year)
+                styles=styles_from_comment(comment), year=year, bpm=bpm)
 
 
 class Library:
@@ -301,15 +331,15 @@ class Library:
             key = names.chart_key(t["artist"], t["title"])
             if old is None:
                 con.execute("""INSERT INTO tracks(path, folder, size, mtime, artist, title, album, genre, duration,
-                               chart_key, gain, added, styles, year) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                               chart_key, gain, added, styles, year, tag_bpm) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                             (path, folder, st.st_size, st.st_mtime, t["artist"], t["title"], t["album"], t["genre"],
-                             t["duration"], key, t["gain"], time.time(), t["styles"], t["year"]))
+                             t["duration"], key, t["gain"], time.time(), t["styles"], t["year"], t["bpm"]))
                 added += 1
             else:
                 con.execute("""UPDATE tracks SET size=?, mtime=?, artist=?, title=?, album=?, genre=?, duration=?,
-                               chart_key=?, gain=?, styles=?, year=? WHERE id=?""",
+                               chart_key=?, gain=?, styles=?, year=?, tag_bpm=? WHERE id=?""",
                             (st.st_size, st.st_mtime, t["artist"], t["title"], t["album"], t["genre"], t["duration"],
-                             key, t["gain"], t["styles"], t["year"], old["id"]))
+                             key, t["gain"], t["styles"], t["year"], t["bpm"], old["id"]))
                 changed += 1
         removed = 0
         for path, r in rows.items():
@@ -323,8 +353,8 @@ class Library:
         con = connect()
         done = 0
         while stop is None or not stop.is_set():
-            rows = con.execute("SELECT id, path FROM tracks WHERE styles IS NULL OR year IS NULL LIMIT ?",
-                               (batch,)).fetchall()
+            rows = con.execute("SELECT id, path FROM tracks WHERE styles IS NULL OR year IS NULL OR tag_bpm IS NULL "
+                               "LIMIT ?", (batch,)).fetchall()
             if not rows:
                 break
             for r in rows:
@@ -332,12 +362,12 @@ class Library:
                     return done
                 if not os.path.exists(r["path"]):
                     return done            # the music folder has probably gone away - try again later
-                comment, year = read_extra(r["path"])
-                con.execute("UPDATE tracks SET styles = ?, year = ? WHERE id = ?",
-                            (styles_from_comment(comment), year, r["id"]))
+                comment, year, bpm = read_extra(r["path"])
+                con.execute("UPDATE tracks SET styles = ?, year = ?, tag_bpm = ? WHERE id = ?",
+                            (styles_from_comment(comment), year, bpm, r["id"]))
                 done += 1
             if done % 1000 < batch:
-                log.info("reading styles and years from the tags: %d songs done", done)
+                log.info("reading styles, years and BPM from the tags: %d songs done", done)
         return done
 
     VOCALS_FILES = ("dinoradio-vocals.tsv", ".dinoradio-vocals.tsv")   # written into the music folder by
@@ -377,6 +407,43 @@ class Library:
             if v is not None and v != row["vocal_s"]:
                 con.execute("UPDATE tracks SET vocal_s = ? WHERE id = ?", (v, row["id"]))
                 n += 1
+        return mtime, n
+
+    TEMPO_FILE = "dinoradio-tempo.tsv"        # written into the music folder by analyse-music (on a Mac)
+
+    def import_tempo(self, last_mtime=0.0):
+        """Reads each song's tempo measured by analyse-music. A song is only updated if its file size still
+        matches. Returns (new mtime, songs updated); does nothing if the file hasn't changed."""
+        path = os.path.join(self.root, self.TEMPO_FILE)
+        try:
+            mtime = os.path.getmtime(path)
+        except OSError:
+            return last_mtime, 0
+        if mtime <= last_mtime:
+            return last_mtime, 0
+        found = {}
+        with open(path, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                p = line.rstrip("\n").split("\t")
+                if len(p) < 3 or p[0].startswith("#"):
+                    continue
+                try:
+                    bpm, size = float(p[1]), int(p[2])
+                except ValueError:
+                    continue
+                if 40 <= bpm <= 250:
+                    found[unicodedata.normalize("NFC", p[0])] = (round(bpm, 1), size)
+        con = connect()
+        root = self.root.rstrip("/") + "/"
+        n = 0
+        for row in con.execute("SELECT id, path, size, mac_bpm FROM tracks").fetchall():
+            if not row["path"].startswith(root):
+                continue
+            got = found.get(unicodedata.normalize("NFC", row["path"][len(root):]))
+            if got is None or got[1] != row["size"] or got[0] == row["mac_bpm"]:
+                continue
+            con.execute("UPDATE tracks SET mac_bpm = ? WHERE id = ?", (got[0], row["id"]))
+            n += 1
         return mtime, n
 
     LEVELS_FILE = "dinoradio-levels.tsv"      # written into the music folder by analyse-music (on a Mac/PC)
@@ -427,7 +494,10 @@ class Library:
 
     def vocal_counts(self):
         r = connect().execute("SELECT SUM(vocal_s >= 0), SUM(vocal_s < 0) FROM tracks").fetchone()
-        return {"vocals_known": r[0] or 0, "instrumental": r[1] or 0}
+        t = connect().execute("SELECT SUM(tag_bpm > 0), SUM((tag_bpm IS NULL OR tag_bpm <= 0) AND mac_bpm > 0) "
+                              "FROM tracks").fetchone()
+        return {"vocals_known": r[0] or 0, "instrumental": r[1] or 0,
+                "tempo_tag": t[0] or 0, "tempo_mac": t[1] or 0}
 
     # ------------------------------------------------------------------ loudness
 

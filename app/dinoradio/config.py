@@ -33,6 +33,11 @@ class Settings:
     other_percent: int = 15
     song_repeat_hours: int = 72
     artist_gap: int = 15
+    smooth_tempo: bool = True            # favour songs near the tempo of the one before (needs tempos - see README)
+    calmer_at_night: bool = True         # favour slower songs late at night...
+    night_from_hour: int = 23            # ...from this hour...
+    night_to_hour: int = 7               # ...until this one
+    pace_line_chance: int = 50           # % chance the DJ mentions a big change of pace ("Let's slow things down")
     # [dj]
     dj_enabled: bool = True
     voice: str = "en_GB-cori-medium"
@@ -89,13 +94,15 @@ SECTIONS = {
               "extensions": "extensions", "min_seconds": "min_seconds", "max_seconds": "max_seconds",
               "exclude_genres": "exclude_genres", "christmas_songs": "christmas"},
     "mix": {"top10_percent": "top10_percent", "chart_percent": "chart_percent", "other_percent": "other_percent",
-            "song_repeat_hours": "song_repeat_hours", "artist_gap": "artist_gap"},
+            "song_repeat_hours": "song_repeat_hours", "artist_gap": "artist_gap", "smooth_tempo": "smooth_tempo",
+            "calmer_at_night": "calmer_at_night", "night_from_hour": "night_from_hour",
+            "night_to_hour": "night_to_hour"},
     "dj": {"enabled": "dj_enabled", "voice": "voice", "name": "presenter_name", "voice2": "voice2",
            "name2": "presenter_name2", "shift_hours": "shift_hours", "handover_reminders": "handover_reminders", "top10_chance": "top10_chance", "chart_chance": "chart_chance",
            "other_chance": "other_chance", "max_in_a_row": "max_in_a_row", "at_least_every": "at_least_every",
            "back_announce_chance": "back_announce_chance", "station_ident_chance": "station_ident_chance",
            "talk_delay_seconds": "talk_delay_seconds", "duck_percent": "duck_percent", "voice_volume": "voice_volume",
-           "plan_ahead": "plan_ahead", "talk_up_intros": "talk_up_intros", "prerender": "prerender"},
+           "plan_ahead": "plan_ahead", "talk_up_intros": "talk_up_intros", "prerender": "prerender", "pace_line_chance": "pace_line_chance"},
     "sound": {"crossfade_seconds": "crossfade_seconds", "smart_endings": "smart_endings", "levelling": "levelling", "target_lufs": "target_lufs"},
     "charts": {"enabled": "charts_enabled", "contact_email": "contact_email"},
     "standby": {"check_seconds": "check_seconds", "folder": "standby_folder", "message_every": "message_every"},

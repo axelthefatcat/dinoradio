@@ -97,7 +97,7 @@ def serve(brain, port: int):
                 body = json.loads(self.rfile.read(n) or b"{}")
                 ok, msg = brain.set_live(body.get("genres") or [], body.get("groups") or [], body.get("styles") or [],
                                          body.get("not_genres") or [], body.get("not_styles") or [],
-                                         body.get("decades") or [])
+                                         body.get("decades") or [], body.get("tempos") or [])
             except Exception as e:
                 log.warning("mix change from the web page failed: %s", e)
                 ok, msg = False, "That didn't work - see the log."
@@ -282,6 +282,8 @@ PAGE = r"""<!DOCTYPE html>
       <div class="mixrow" id="groups"></div>
       <div class="muted" style="margin-bottom:6px">Decades <span id="decadeSummary"></span></div>
       <div class="mixrow" id="decades"></div>
+      <div class="muted" style="margin-bottom:6px">Tempo <span id="tempoSummary"></span></div>
+      <div class="mixrow" id="tempos"></div>
       <div class="muted" style="margin-bottom:6px">Genres <span id="genreSummary"></span></div>
       <div class="mixtools" style="margin:0 0 8px">
         <input type="search" id="genreFind" placeholder="Find a genre…" aria-label="Find a genre">
@@ -367,7 +369,7 @@ function esc(s) { return String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","
 // ------------------------------------------------------------------ the mix panel
 const GROUP_NAMES = {top10: "Top 10 hits", chart: "Other chart hits", other: "Album tracks & unknown"};
 let mix = null, chosenGroups = new Set(), chosenGenres = new Set(), chosenStyles = new Set(), dirty = false;
-let notGenres = new Set(), notStyles = new Set(), chosenDecades = new Set();
+let notGenres = new Set(), notStyles = new Set(), chosenDecades = new Set(), chosenTempos = new Set();
 const tagNames = {};    // key -> how it's written, remembered so excluded ones can always be shown
 async function loadMix() {
   try {
@@ -376,6 +378,7 @@ async function loadMix() {
     chosenStyles = new Set(mix.chosen.styles || []); dirty = false;
     notGenres = new Set(mix.chosen.not_genres || []); notStyles = new Set(mix.chosen.not_styles || []);
     chosenDecades = new Set(mix.chosen.decades || []);
+    chosenTempos = new Set(mix.chosen.tempos || []);
     drawMix();
     if (mix.styles_unread) setTimeout(() => { if (!dirty) loadMix(); }, 15000);   // styles still being read
   } catch (e) { $("mixMsg").textContent = "Couldn't load the mix settings."; }
@@ -393,6 +396,12 @@ function drawMix() {
     `${esc(d.name)} <span class="n">${d.count.toLocaleString()}</span></label>`).join("") ||
     `<span class="muted">Years not known yet</span>`;
   $("decadeSummary").textContent = chosenDecades.size ? `(${chosenDecades.size} chosen)` : "(all)";
+  const known = (mix.tempos || []).filter(t => t.key !== "unknown").reduce((n, t) => n + t.count, 0);
+  $("tempos").innerHTML = known ? (mix.tempos || []).map(t =>
+    `<label class="tog ${chosenTempos.has(t.key) ? "on" : ""}"><input type="checkbox" data-t="${esc(t.key)}" ${chosenTempos.has(t.key) ? "checked" : ""}>` +
+    `${esc(t.name)} <span class="n">${t.count.toLocaleString()}</span></label>`).join("") :
+    `<span class="muted">Tempos not known yet - run Analyse new music on a Mac (see the README)</span>`;
+  $("tempoSummary").textContent = chosenTempos.size ? `(${chosenTempos.size} chosen)` : "(all)";
   drawList("genres", mix.genres, chosenGenres, notGenres, $("genreFind").value, "genreSummary", "allGenres", "");
   $("styleFor").textContent = chosenGenres.size ? " in the chosen genres" : "";
   drawList("styles", mix.styles || [], chosenStyles, notStyles, $("styleFind").value, "styleSummary", "allStyles",
@@ -416,6 +425,10 @@ async function refreshStyles() {
     drawMix();
   } catch (e) { /* keep the list as it was */ }
 }
+$("tempos").addEventListener("change", e => {
+  const k = e.target.dataset.t; if (!k) return;
+  e.target.checked ? chosenTempos.add(k) : chosenTempos.delete(k); dirty = true; drawMix();
+});
 $("decades").addEventListener("change", e => {
   const k = e.target.dataset.d; if (!k) return;
   e.target.checked ? chosenDecades.add(k) : chosenDecades.delete(k); dirty = true; drawMix(); refreshStyles();
@@ -465,24 +478,24 @@ for (const [id, set, nots, find, all] of [["genres", () => chosenGenres, () => n
   $(find).addEventListener("input", drawMix);
   $(all).onclick = () => { set().clear(); nots().clear(); dirty = true; drawMix(); if (id === "genres") refreshStyles(); };
 }
-async function applyMix(groups, genres, styles, not_genres = [], not_styles = [], decades = []) {
+async function applyMix(groups, genres, styles, not_genres = [], not_styles = [], decades = [], tempos = []) {
   $("mixMsg").className = ""; $("mixMsg").textContent = "Applying…";
   $("applyMix").disabled = $("resetMix").disabled = true;
   try {
     const r = await fetch("/api/live", {method: "POST", headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({groups, genres, styles, not_genres, not_styles, decades})});
+      body: JSON.stringify({groups, genres, styles, not_genres, not_styles, decades, tempos})});
     const d = await r.json();
     $("mixMsg").textContent = d.message; $("mixMsg").className = d.ok ? "" : "bad";
     if (d.ok) { await loadMix(); refresh(); }
   } catch (e) { $("mixMsg").textContent = "Couldn't reach the radio."; $("mixMsg").className = "bad"; }
   $("applyMix").disabled = $("resetMix").disabled = false;
 }
-$("applyMix").onclick = () => applyMix([...chosenGroups], [...chosenGenres], [...chosenStyles], [...notGenres], [...notStyles], [...chosenDecades]);
+$("applyMix").onclick = () => applyMix([...chosenGroups], [...chosenGenres], [...chosenStyles], [...notGenres], [...notStyles], [...chosenDecades], [...chosenTempos]);
 $("resetMix").onclick = () => {
   // show it straight away; the radio catches up a moment later
   $("genreFind").value = ""; $("styleFind").value = "";
   chosenGroups = new Set(["top10", "chart", "other"]); chosenGenres = new Set(); chosenStyles = new Set();
-  notGenres = new Set(); notStyles = new Set(); chosenDecades = new Set();
+  notGenres = new Set(); notStyles = new Set(); chosenDecades = new Set(); chosenTempos = new Set();
   dirty = false; drawMix(); refreshStyles();
   applyMix(["top10", "chart", "other"], [], []);
 };
@@ -584,7 +597,8 @@ async function refresh() {
     $("charts").textContent = c.checked + " of " + c.songs + " songs · " + c.top10 + " top 10 · " + c.hits + " hits — " + c.message;
     $("chartsBar").style.width = (c.songs ? 100 * c.checked / c.songs : 0) + "%";
     $("levelling").textContent = l.levelled + " of " + l.total + " tracks" +
-      (l.shaped != null && l.shaped < l.total ? " (endings: " + l.shaped + ")" : "");
+      (l.shaped != null && l.shaped < l.total ? " (endings: " + l.shaped + ")" : "") +
+      ((l.tempo_tag || 0) + (l.tempo_mac || 0) ? " · tempo: " + ((l.tempo_tag || 0) + (l.tempo_mac || 0)) : "");
     $("levelBar").style.width = (l.total ? 100 * l.levelled / l.total : 0) + "%";
     $("dj").textContent = s.dj;
     $("presenter").textContent = s.presenter || "—";

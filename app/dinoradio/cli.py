@@ -68,6 +68,9 @@ def show_status():
         print(f"  Endings         {lv['shaped']} of {lv['total']} tracks measured (fades and sharp endings)")
     if lv.get("vocals_known") or lv.get("instrumental"):
         print(f"  Vocal starts    {lv['vocals_known']} songs known ({lv['instrumental']} instrumental)")
+    if lv.get("tempo_tag") or lv.get("tempo_mac"):
+        print(f"  Tempo           {lv['tempo_tag'] + lv['tempo_mac']} songs known "
+              f"({lv['tempo_tag']} from BPM tags, {lv['tempo_mac']} measured)")
     L = st.get("listeners") or {}
     if L:
         print(f"  Listeners       " + (L["message"] if L.get("message") else f"{L['count']} now (most today: {L['peak_today']})"))

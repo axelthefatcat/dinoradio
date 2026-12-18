@@ -62,6 +62,12 @@ def connect() -> sqlite3.Connection:
             con.execute("ALTER TABLE tracks ADD COLUMN year INTEGER")     # 0 = none, NULL = not read yet
         if "vocal_s" not in cols:     # when the singing starts (seconds), -1 = instrumental, NULL = not known
             con.execute("ALTER TABLE tracks ADD COLUMN vocal_s REAL")
+        # tempo in beats per minute: from a BPM tag in the file (0 = none, NULL = not read yet), or measured by
+        # analyse-music on a Mac (NULL = not measured)
+        if "tag_bpm" not in cols:
+            con.execute("ALTER TABLE tracks ADD COLUMN tag_bpm REAL")
+        if "mac_bpm" not in cols:
+            con.execute("ALTER TABLE tracks ADD COLUMN mac_bpm REAL")
         if con.execute("PRAGMA user_version").fetchone()[0] < 1:
             # Surround and hi-res files used to be measured on all their channels, so they came out far too
             # loud and played far too quietly - measure them again (and any reading that hit the limit)

@@ -298,6 +298,15 @@ class DJ:
             f"Before that, {title}, from {artist}.",
         ], "back|" + (previous["chart_key"] or f"{artist}|{title}"))
 
+    @staticmethod
+    def pace_lines(faster: bool):
+        """For a big change of pace between songs - not about any one song, so voiced once and kept."""
+        if faster:
+            return ["Let's pick up the pace.", "Time to liven things up a bit.", "Let's turn up the tempo.",
+                    "Something a little more lively now."]
+        return ["Let's slow things down a little.", "Time to take it down a notch.", "Something a bit more chilled now.",
+                "Let's ease off the pace for a moment."]
+
     def idents(self, p=0):
         st = self.s.name
         lines = [f"You're listening to {st}.", f"This is {st}.", f"More music on {st}."]

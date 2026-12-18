@@ -140,13 +140,16 @@ in `exclude_genres` under `[music]` in the settings, which applies permanently.
 ## Changing the mix
 
 Open the status page (`http://<the Pi>:8080`) on any phone or computer on your network. The
-**Mix** panel has three parts:
+**Mix** panel has these parts:
 
 - **Play:** top 10 hits, other chart hits, and album tracks & unknown. Switch any of them off;
   the ones left keep the usual ratio between them (e.g. with album tracks off, 50 : 35 becomes
   59% : 41%).
 - **Decades:** every decade in your library, with how many songs are from each. Pick one or
   several (60s + 70s, say); none picked means all of them.
+- **Tempo:** **Chilled** (under 95 beats a minute), **Mid-tempo** (95–125) and **Upbeat** (125 and
+  over), plus **Tempo unknown** for songs without one. Pick one or several, e.g. *80s + Upbeat* for a
+  party. Tempos come from BPM tags, or from analysing your music on a Mac (see below).
 - **Genres:** the genres in your library, most common first, with how many songs have each. Type
   in the search box to find rarer ones.
 - **Styles:** the styles from the comment tags. When genres or decades are chosen, only the styles
@@ -163,6 +166,24 @@ was…" line is rewritten so it names the right song. If only a few songs fit, i
 ahead rather than playing anything that doesn't fit. If nothing in the library fits, nothing
 changes and the page says why. The mix is remembered through restarts and updates, and shown
 under **Station** on the page and in `dinoradio status`.
+
+### Tempo: a smoother running order and calmer nights
+
+Once songs have a tempo, the radio uses it even when no tempo is chosen in the Mix panel:
+
+- **Smoother running order:** among the songs it could play next, it favours those near the
+  tempo of the one before, so the pace drifts rather than jumping from a slow ballad straight to a
+  fast dance track. It's only a preference: any song can still follow any other, and songs
+  without a tempo take their chances in the middle.
+- **Calmer nights:** from 11pm to 7am it leans towards slower songs.
+- **The DJ notices:** on the occasions it does go from chilled to upbeat, or back, the DJ sometimes
+  says so (*"Let's pick up the pace."*, *"Let's slow things down a little."*).
+
+A song's own BPM tag always wins. Otherwise the tempo comes from the Mac analysis. Tempo detection
+is usually right, but now and then it reads a song at half or double its real speed, most often
+slow ballads and laid-back reggae. To correct one, give it a BPM tag. To turn these off, or change
+the night hours, edit `smooth_tempo`, `calmer_at_night`, `night_from_hour` and `night_to_hour`
+under `[mix]`, and `pace_line_chance` under `[dj]`, with `dinoradio settings`.
 
 ## The DJ
 
@@ -282,15 +303,17 @@ Only use voices you have the right to use: your own, or ones whose owners agreed
 
 This is an optional extra. **The radio works fine without it**: if the results files aren't there,
 the Pi measures each song's volume and ending itself, and the DJ talks 2 seconds into each song as
-usual. Running the analysis on a Mac adds two things:
+usual. Running the analysis on a Mac adds three things:
 
 - **Volume and endings, much sooner.** A Pi 2 takes days to measure a big library. A Mac does it in
   hours, several songs at a time.
 - **When the singing starts**, so the DJ can talk up each intro and finish just before the vocals.
   This means pulling the vocals out of the music with [Demucs](https://github.com/adefossez/demucs).
   That takes seconds a song on a Mac, but would take about an hour a song on a Pi.
+- **The tempo** of each song (beats per minute), for the Tempo buttons, a smoother running order
+  and calmer nights (see [Changing the mix](#changing-the-mix)). Under a second a song.
 
-It writes its results into two text files in the music folder. The radio picks them up by itself.
+It writes its results into three text files in the music folder. The radio picks them up by itself.
 If a file is missing, half-copied or damaged, the radio skips it and tries again later. Songs the
 files don't cover just play the usual way.
 
@@ -340,8 +363,9 @@ it, choose **Open**, then click **Open** again. After that, a double-click is en
    folder. The choice is saved in `music-folder.txt` next to the script. Delete that file to choose
    again.
 4. **The first time only**, it downloads the tools: about 2 GB, 10–20 minutes on a good connection.
-5. Then it works through two passes, showing progress as it goes:
+5. Then it works through three passes, showing progress as it goes:
    - **Volume and endings:** every song it hasn't measured before.
+   - **Tempo:** every song without one, several at a time. Under a second a song.
    - **When the singing starts:** a few seconds a song on Apple Silicon. Allow a few hours for a big
      library.
 
@@ -351,13 +375,14 @@ song.
 
 ### Step 5: the radio picks up the results
 
-The script writes `dinoradio-levels.tsv` (volume and endings) and `dinoradio-vocals.tsv` (when the
-singing starts) into the music folder as it goes. Within a few minutes, without being told, the
+The script writes `dinoradio-levels.tsv` (volume and endings), `dinoradio-tempo.tsv` (tempo) and
+`dinoradio-vocals.tsv` (when the singing starts) into the music folder as it goes. Within a few minutes, without being told, the
 radio:
 
 - reads them in,
-- logs *"volume and endings read for … songs"* and *"vocal starts read for … songs"*,
-- shows the counts in `dinoradio status` as **Endings** and **Vocal starts**.
+- logs *"volume and endings read for … songs"*, *"tempo read for … songs"* and *"vocal starts read
+  for … songs"*,
+- shows the counts in `dinoradio status` as **Endings**, **Tempo** and **Vocal starts**.
 
 Each DJ link timed this way shows in the log as *"DJ (timed to the vocals: starts 4.2s before the
 song)"*.

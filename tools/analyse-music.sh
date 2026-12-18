@@ -2,12 +2,13 @@
 # Analyses a music library for Dino's Radio, on a Mac (Apple Silicon is quickest):
 #   1. the volume and the shape of every song (how loud it is, where the sound starts and ends, whether
 #      it fades out) - the same measurement the radio makes, but much faster, several songs at once;
-#   2. when the singing starts, by separating the vocals from the first 90 seconds with Demucs.
+#   2. the tempo (beats per minute), from two minutes from the middle of each song;
+#   3. when the singing starts, by separating the vocals from the first 90 seconds with Demucs.
 #
 #   bash analyse-music.sh "/Volumes/music/<your music folder>"
 #
 # Point it at the folder the radio plays (the NAS share, connected in Finder). It writes
-# dinoradio-levels.tsv and dinoradio-vocals.tsv into that folder as it goes; the radio reads them in by
+# dinoradio-levels.tsv, dinoradio-tempo.tsv and dinoradio-vocals.tsv into that folder as it goes; the radio reads them in by
 # itself. Stop it with Ctrl+C whenever you like; run it again to carry on, and after adding music to do
 # just the new songs.
 set -euo pipefail
@@ -26,6 +27,10 @@ if [ ! -f "$VENV/.ready" ]; then
   uv venv --python 3.12 "$VENV"
   VIRTUAL_ENV="$VENV" uv pip install "demucs>=4.1" imageio-ffmpeg numpy
   touch "$VENV/.ready"
+fi
+if ! "$VENV/bin/python" -c "import librosa" >/dev/null 2>&1; then
+  echo "== Installing the tempo finder (librosa) - once"
+  VIRTUAL_ENV="$VENV" uv pip install "librosa>=0.10"
 fi
 export PYTORCH_ENABLE_MPS_FALLBACK=1
 caffeinate -i "$VENV/bin/python" - "$LIB" <<'PY'
@@ -181,7 +186,63 @@ def levels(ff):
     out.close()
 
 
-# ------------------------------------------------------------------ 2. when the singing starts
+# ------------------------------------------------------------------ 2. tempo
+def tempo_of(path, ff):
+    """Beats per minute, from up to two minutes from 30 seconds in (past any slow intro). None if not found."""
+    import librosa
+    sr = 22050
+    y = None
+    for start in ("30", "0"):
+        r = subprocess.run([ff, "-v", "error", "-nostdin", "-ss", start, "-i", path, "-t", "120", "-vn",
+                            "-f", "f32le", "-ac", "1", "-ar", str(sr), "-"], capture_output=True)
+        if r.returncode == 0 and len(r.stdout) >= sr * 4 * 20:      # at least 20 seconds
+            y = np.frombuffer(r.stdout, np.float32).copy()
+            break
+    if y is None:
+        return None
+    onset = librosa.onset.onset_strength(y=y, sr=sr)
+    if float(onset.mean()) < 1e-3:
+        return None                                    # silence
+    bpm = float(np.atleast_1d(librosa.feature.tempo(onset_envelope=onset, sr=sr, start_bpm=110))[0])
+    if not bpm:
+        return None
+    while bpm < 60:
+        bpm *= 2
+    while bpm > 190:
+        bpm /= 2
+    return round(bpm, 1)
+
+
+def tempo(ff):
+    out_path = os.path.join(LIB, "dinoradio-tempo.tsv")
+    done = done_in(out_path, 2)
+    todo = [s for s in songs_in(LIB) if done.get(s[0]) != s[2]]
+    print(f"\n== 2. Tempo: {len(done)} songs already done, {len(todo)} to do", flush=True)
+    if not todo:
+        return
+    out = opened(out_path, "# Dino's Radio: tempo. path<TAB>beats per minute (blank = none found)<TAB>size")
+    started, count = time.time(), 0
+
+    def one(song):
+        rel, full, size = song
+        try:
+            return song, tempo_of(full, ff), None
+        except Exception as e:
+            return song, None, e
+
+    with concurrent.futures.ThreadPoolExecutor(max(2, min(6, (os.cpu_count() or 4) // 2))) as pool:
+        for (rel, full, size), bpm, err in pool.map(one, todo):
+            if err is not None:
+                print(f"  skipped {rel}: {err}")
+                continue
+            out.write(f"{rel}\t{'' if bpm is None else bpm}\t{size}\n")
+            out.flush()
+            count += 1
+            progress(count, len(todo), started, rel, f"{bpm:.0f} BPM" if bpm else "no beat found")
+    out.close()
+
+
+# ------------------------------------------------------------------ 3. when the singing starts
 def decode(path, ff):
     """The first SECONDS of a song as float32 stereo at 44.1 kHz."""
     r = subprocess.run([ff, "-v", "error", "-nostdin", "-i", path, "-t", str(SECONDS), "-vn",
@@ -220,7 +281,7 @@ def vocals(ff):
         os.rename(old, out_path)
     done = done_in(out_path, 2)
     todo = [s for s in songs_in(LIB) if done.get(s[0]) != s[2]]
-    print(f"\n== 2. When the singing starts: {len(done)} songs already done, {len(todo)} to do", flush=True)
+    print(f"\n== 3. When the singing starts: {len(done)} songs already done, {len(todo)} to do", flush=True)
     if not todo:
         return
     import torch
@@ -269,6 +330,7 @@ try:
     import imageio_ffmpeg
     ff = imageio_ffmpeg.get_ffmpeg_exe()
     levels(ff)
+    tempo(ff)
     vocals(ff)
     print("\nFinished.")
 except KeyboardInterrupt:

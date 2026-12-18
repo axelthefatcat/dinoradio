@@ -1,5 +1,6 @@
 """Chooses what plays next: mostly top 10 hits, then other chart hits, then album tracks."""
 import datetime
+import math
 import functools
 import logging
 import random
@@ -67,20 +68,48 @@ def style_keys(raw) -> tuple:
     return tuple(out)
 
 
+# Tempo groups for the Mix panel, by beats per minute
+TEMPOS = (("chilled", "Chilled", 0, 95), ("mid", "Mid-tempo", 95, 125), ("upbeat", "Upbeat", 125, 999))
+
+
+def bpm_of(row):
+    """A song's tempo: from its BPM tag if it has one, else as measured on the Mac. None if not known."""
+    try:
+        t = row["tag_bpm"]
+        if t and t > 0:
+            return float(t)
+        m = row["mac_bpm"]
+        return float(m) if m and m > 0 else None
+    except (KeyError, IndexError, TypeError):
+        return None
+
+
+def tempo_of(row):
+    """'chilled', 'mid' or 'upbeat' - or 'unknown'."""
+    b = bpm_of(row)
+    if b is None:
+        return "unknown"
+    for key, _name, lo, hi in TEMPOS:
+        if lo <= b < hi:
+            return key
+    return "unknown"
+
+
 class Picker:
     def __init__(self, settings, rng=random):
         self.s = settings
         self.rng = rng
         # Changed on the fly from the web page: which genres (empty = all) and which groups play.
         self.live = {"genres": [], "styles": [], "groups": list(GROUPS), "not_genres": [], "not_styles": [],
-                     "decades": []}
+                     "decades": [], "tempos": []}
         self.ignoring_live = False
 
-    def set_live(self, genres, groups, styles=(), not_genres=(), not_styles=(), decades=()):
+    def set_live(self, genres, groups, styles=(), not_genres=(), not_styles=(), decades=(), tempos=()):
         self.live = {"genres": sorted({g for g in genres if g}), "styles": sorted({g for g in styles if g}),
                      "groups": [g for g in GROUPS if g in groups],
                      "not_genres": sorted({g for g in not_genres if g}), "not_styles": sorted({g for g in not_styles if g}),
-                     "decades": sorted({str(d) for d in decades if d})}
+                     "decades": sorted({str(d) for d in decades if d}),
+                     "tempos": [k for k, *_ in TEMPOS + (("unknown",),) if k in (tempos or ())]}
 
     def live_matches(self, row) -> bool:
         """Does a song fit the genres and groups chosen on the web page?"""
@@ -90,6 +119,8 @@ class Picker:
         if self.group_of(row) not in live["groups"]:
             return False
         if live.get("decades") and decade_of(row) not in live["decades"]:
+            return False
+        if live.get("tempos") and tempo_of(row) not in live["tempos"]:
             return False
         # anything excluded never plays
         no = live.get("not_genres") or []
@@ -143,7 +174,7 @@ class Picker:
             return cache[2]
         rows = connect().execute(
             """SELECT t.id, t.path, t.artist, t.title, t.album, t.genre, t.styles, t.duration, t.chart_key, t.gain,
-                      t.lead_s, t.mix_s, t.end_s, t.fade, t.vocal_s, t.year AS tag_year,
+                      t.lead_s, t.mix_s, t.end_s, t.fade, t.vocal_s, t.year AS tag_year, t.tag_bpm, t.mac_bpm,
                       c.country, c.position, c.year
                FROM tracks t LEFT JOIN charts c ON c.key = t.chart_key""").fetchall()
         christmas_ok = self._christmas_allowed()
@@ -172,9 +203,40 @@ class Picker:
             return "chart"
         return "other"
 
-    def pick(self, exclude_ids=(), exclude_artists=(), exclude_keys=()):
+    def _tempo_target(self, after, when):
+        """The tempo to aim for: close to the song before (so the pace drifts rather than jumps), and
+        calmer late at night. None = no preference."""
+        prev = bpm_of(after) if (after is not None and self.s.smooth_tempo) else None
+        night = None
+        if self.s.calmer_at_night:
+            h = datetime.datetime.fromtimestamp(when or time.time()).hour
+            a, b = self.s.night_from_hour, self.s.night_to_hour
+            if (a <= h or h < b) if a > b else (a <= h < b):
+                night = 90.0
+        if prev and night:
+            return (prev * night) ** 0.5 if prev > night else prev
+        return prev or night
+
+    def _by_tempo(self, cands, target):
+        """One of the candidates, favouring those near the target tempo - but never ruling any out, so the
+        music still varies. Songs whose tempo isn't known take their chances in the middle."""
+        if target is None or len(cands) < 2:
+            return self.rng.choice(cands)
+        pool = cands if len(cands) <= 24 else self.rng.sample(cands, 24)
+        weights = []
+        for t in pool:
+            b = bpm_of(t)
+            if b is None:
+                weights.append(0.35)
+            else:
+                d = abs(math.log2(b / target))           # 0.26 = a third faster or slower
+                weights.append(0.08 + math.exp(-(d / 0.18) ** 2))
+        return self.rng.choices(pool, weights=weights)[0]
+
+    def pick(self, exclude_ids=(), exclude_artists=(), exclude_keys=(), after=None, when=None):
         """The next song (a database row), or None if the library is empty.
-        exclude_artists / exclude_keys: songs already planned but not played yet."""
+        exclude_artists / exclude_keys: songs already planned but not played yet.
+        after: the song it follows (for a smooth change of tempo); when: roughly when it will play."""
         everything = [t for t in self._tracks() if t["id"] not in exclude_ids]
         if not everything:
             return None
@@ -209,7 +271,7 @@ class Picker:
                 if rules == "both":
                     cands = [t for t in cands if names.artist_key(t["artist"]) not in recent_artists]
                 if cands:
-                    choice = self.rng.choice(cands)
+                    choice = self._by_tempo(cands, self._tempo_target(after, when))
                     if g != first or rules != "both":
                         log.debug("wanted %s, took %s (rules: %s)", first, g, rules)
                     return choice
@@ -227,8 +289,11 @@ class Picker:
         snames, scounts, unread = {}, {}, 0
         groups = {g: 0 for g in GROUPS}
         decades = {}
+        tempos = {k: 0 for k, *_ in TEMPOS}
+        tempos["unknown"] = 0
         for t in self._tracks():
             groups[self.group_of(t)] += 1
+            tempos[tempo_of(t)] += 1
             d = decade_of(t)
             decades[d] = decades.get(d, 0) + 1
             if t["styles"] is None:
@@ -264,12 +329,16 @@ class Picker:
         styles.sort(key=lambda g: (-g["count"], g["name"].lower()))
         decade_list = [{"key": d, "name": (f"{d[2:]}s" if d < "2000" else f"{d}s") if d != "unknown" else "Year unknown",
                         "count": n} for d, n in sorted(decades.items(), key=lambda kv: (kv[0] == "unknown", kv[0]))]
-        return {"genres": genres, "styles": styles, "groups": groups, "styles_unread": unread, "decades": decade_list}
+        tempo_list = [{"key": k, "name": n, "count": tempos[k]} for k, n, *_ in TEMPOS]
+        if tempos["unknown"]:
+            tempo_list.append({"key": "unknown", "name": "Tempo unknown", "count": tempos["unknown"]})
+        return {"genres": genres, "styles": styles, "groups": groups, "styles_unread": unread, "decades": decade_list,
+                "tempos": tempo_list}
 
-    def count_matching(self, genres, groups, styles=(), not_genres=(), not_styles=(), decades=()):
+    def count_matching(self, genres, groups, styles=(), not_genres=(), not_styles=(), decades=(), tempos=()):
         saved = self.live
         try:
-            self.set_live(genres, groups, styles, not_genres, not_styles, decades)
+            self.set_live(genres, groups, styles, not_genres, not_styles, decades, tempos)
             return sum(1 for t in self._tracks() if self.live_matches(t))
         finally:
             self.live = saved
