@@ -401,6 +401,26 @@ Run it again and choose **1**. It skips the songs it has already done, and only 
 - songs measured by an older version of the script that turn out to be surround (5.1). It spots
   these by reading each file's header, which is quick.
 
+### Writing the tempo and volume into your music's tags (optional)
+
+Run it again and choose **3** to copy the results into the songs' own tags, so other players can use
+them too:
+
+- **BPM:** the tempo, for DJ software, smart playlists and so on. Only DeepRhythm's tempos are written.
+- **ReplayGain** (track gain and peak): the volume level, understood by most players (foobar2000, VLC,
+  Plex, Navidrome and many phone apps; Apple's own players use Sound Check instead). The gain is worked
+  out for ReplayGain's usual reference of −18 LUFS.
+
+It **only fills in tags that are missing**: a song that already has a BPM or ReplayGain tag keeps it.
+Nothing else in the file changes. It first shows how many songs it would tag, with examples, and asks
+before writing anything. It also saves a list of every file it changed (`tags-written-….txt`, next to
+the script). If adding a tag changes a file's size, the results files are updated to match, so the
+radio doesn't measure those songs again.
+
+It writes to your music files over the network, so do it after a backup. Run **1** first: the peak
+is measured in the volume pass, and versions of the script before December 2026 didn't record it, so
+the first run after updating measures the volume of every song again (a few hours on a Mac).
+
 ### Removing the tools from the Mac
 
 Run it again and choose **2**. It lists what it installed and how much space that takes, then asks

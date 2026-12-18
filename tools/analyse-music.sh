@@ -28,16 +28,17 @@ if [ ! -f "$VENV/.ready" ]; then
   VIRTUAL_ENV="$VENV" uv pip install "demucs>=4.1" imageio-ffmpeg numpy
   touch "$VENV/.ready"
 fi
-if ! "$VENV/bin/python" -c "import librosa, deeprhythm" >/dev/null 2>&1; then
-  echo "== Installing the tempo finder (DeepRhythm) - once"
-  VIRTUAL_ENV="$VENV" uv pip install "librosa>=0.10" deeprhythm
+if ! "$VENV/bin/python" -c "import librosa, deeprhythm, mutagen" >/dev/null 2>&1; then
+  echo "== Installing the tempo finder (DeepRhythm) and tag writer - once"
+  VIRTUAL_ENV="$VENV" uv pip install "librosa>=0.10" deeprhythm mutagen
 fi
 export PYTORCH_ENABLE_MPS_FALLBACK=1
-caffeinate -i "$VENV/bin/python" - "$LIB" <<'PY'
+caffeinate -i "$VENV/bin/python" - "$LIB" "${2:-}" <<'PY'
 import concurrent.futures, os, re, subprocess, sys, time, unicodedata
 import numpy as np
 
 LIB = os.path.abspath(sys.argv[1])
+MODE = sys.argv[2] if len(sys.argv) > 2 else ""          # "--write-tags": write tempo and volume into the tags
 EXT = (".mp3", ".flac", ".m4a", ".ogg", ".opus", ".wav", ".aac", ".wma")
 RATE = 44100
 SECONDS = 90          # vocals almost always start within the first minute and a half
@@ -123,8 +124,9 @@ def song_shape(ffmpeg_log: str, loudness: float, fade_drop_db: float = 12.0):
 
 
 # measured on the music as the radio plays it (16-bit stereo, 44.1 kHz), so surround files come out right
-MEASURE_AF = "aformat=sample_fmts=s16:sample_rates=44100:channel_layouts=stereo,ebur128=framelog=verbose"
-METHOD = "2"        # written in the last column; earlier versions measured surround files on every channel
+MEASURE_AF = "aformat=sample_fmts=s16:sample_rates=44100:channel_layouts=stereo,ebur128=framelog=verbose:peak=true"
+METHOD = "3"        # written in the 8th column: 3 also records the true peak (for ReplayGain tags); 2 didn't, and
+                    # 1 measured surround files on every channel
 
 
 def measure(full, ff):
@@ -135,14 +137,9 @@ def measure(full, ff):
     if not m:
         return None
     lufs = float(m[-1])
-    return lufs, song_shape(log, lufs)
-
-
-def more_than_stereo(full, ff):
-    """Whether a file has more than two channels (just reads its header - instant)."""
-    r = subprocess.run([ff, "-hide_banner", "-nostdin", "-i", full], capture_output=True, timeout=60)
-    m = re.search(r"Audio: [^\n]*?Hz, ([^,\n]+)", r.stderr.decode("utf-8", "replace"))
-    return bool(m) and m.group(1).strip() not in ("mono", "stereo", "1 channels", "2 channels")
+    p = re.findall(r"Peak:\s*(-?\d+(?:\.\d+)?|-inf)\s*dBFS", log)
+    peak = None if not p or p[-1] == "-inf" else round(10 ** (float(p[-1]) / 20), 6)    # dBFS -> 0..1+
+    return lufs, song_shape(log, lufs), peak
 
 
 def levels(ff):
@@ -150,20 +147,12 @@ def levels(ff):
     done = done_in(out_path, 6)
     method = done_in(out_path, 7)
     songs = songs_in(LIB)
-    todo = [s for s in songs if done.get(s[0]) != s[2]]
-    # songs measured by an earlier version: only surround (more than stereo) ones need doing again
-    old = [s for s in songs if done.get(s[0]) == s[2] and method.get(s[0]) != METHOD]
-    if old:
-        print(f"  Checking {len(old)} songs measured by an earlier version for surround sound...", flush=True)
-        with concurrent.futures.ThreadPoolExecutor(8) as pool:
-            redo = [s for s, multi in zip(old, pool.map(lambda s: more_than_stereo(s[1], ff), old)) if multi]
-        if redo:
-            print(f"  {len(redo)} surround songs to measure again", flush=True)
-        todo += redo
-    print(f"\n== 1. Volume and endings: {len(done)} songs already done, {len(todo)} to do", flush=True)
+    # new or changed songs, and songs measured by an earlier version (without the peak)
+    todo = [s for s in songs if done.get(s[0]) != s[2] or method.get(s[0]) != METHOD]
+    print(f"\n== 1. Volume and endings: {len(songs) - len(todo)} songs already done, {len(todo)} to do", flush=True)
     if not todo:
         return
-    out = opened(out_path, "# Dino's Radio: loudness and shape. path<TAB>LUFS<TAB>start<TAB>next in<TAB>end<TAB>fades<TAB>size<TAB>method")
+    out = opened(out_path, "# Dino's Radio: loudness and shape. path<TAB>LUFS<TAB>start<TAB>next in<TAB>end<TAB>fades<TAB>size<TAB>method<TAB>true peak")
     workers = max(2, (os.cpu_count() or 4) - 2)
     started, count = time.time(), 0
     with concurrent.futures.ThreadPoolExecutor(workers) as pool:
@@ -177,9 +166,9 @@ def levels(ff):
                 continue
             if got is None:
                 continue
-            lufs, shape = got
+            lufs, shape, peak = got
             cols = [f"{lufs:.1f}"] + ([f"{shape[0]}", f"{shape[1]}", f"{shape[2]}", str(shape[3])] if shape else ["", "", "", ""])
-            out.write("\t".join([rel] + cols + [size, METHOD]) + "\n")
+            out.write("\t".join([rel] + cols + [size, METHOD, "" if peak is None else f"{peak:.6f}"]) + "\n")
             out.flush()
             count += 1
             progress(count, len(todo), started, rel, f"{lufs:.1f} LUFS" + (", fades out" if shape and shape[3] else ""))
@@ -365,13 +354,174 @@ def vocals(ff):
     out.close()
 
 
+# ------------------------------------------------------------------ writing the results into the tags
+REF_LUFS = -18.0            # ReplayGain 2.0's reference loudness
+
+
+def last_lines(path):
+    """{song: its last line, split} from a results file (a song's latest line is the one that counts)."""
+    out = {}
+    if os.path.exists(path):
+        for line in open(path, encoding="utf-8", errors="replace"):
+            p = line.rstrip("\n").split("\t")
+            if p and p[0] and not p[0].startswith("#"):
+                out[nfc(p[0])] = p
+    return out
+
+
+def tags_present(full):
+    """(can tag this file, has a BPM tag, has a ReplayGain track gain)"""
+    import mutagen
+    from mutagen.id3 import ID3
+    f = mutagen.File(full)
+    if f is None:
+        return False, False, False
+    tags = f.tags
+    if tags is None:
+        return True, False, False
+    if isinstance(tags, ID3):
+        return (True, bool(tags.getall("TBPM")),
+                any(str(fr.desc).lower() == "replaygain_track_gain" for fr in tags.getall("TXXX")) or bool(tags.getall("RVA2")))
+    keys = [str(k).lower() for k in tags.keys()]
+    return (True, any(k in ("bpm", "tmpo", "tempo") or k.endswith(":bpm") for k in keys),
+            any(k.endswith("replaygain_track_gain") for k in keys))
+
+
+def add_tags(full, bpm, gain_db, peak):
+    """Adds a BPM tag and/or ReplayGain track gain and peak; touches nothing else."""
+    import mutagen
+    from mutagen.id3 import ID3, TBPM, TXXX
+    from mutagen.mp4 import MP4, MP4FreeForm
+    f = mutagen.File(full)
+    if f is None:
+        raise ValueError("not a file the tag writer knows")
+    if isinstance(f, MP4):
+        if bpm:
+            f["tmpo"] = [int(round(bpm))]
+        if gain_db is not None:
+            f["----:com.apple.iTunes:replaygain_track_gain"] = [MP4FreeForm(f"{gain_db:+.2f} dB".encode())]
+            f["----:com.apple.iTunes:replaygain_track_peak"] = [MP4FreeForm(f"{peak:.6f}".encode())]
+        f.save()
+        return
+    if f.tags is None:
+        f.add_tags()
+    t = f.tags
+    if isinstance(t, ID3):                                       # MP3, AIFF, WAV
+        if bpm:
+            t.add(TBPM(encoding=3, text=[str(int(round(bpm)))]))
+        if gain_db is not None:
+            t.add(TXXX(encoding=3, desc="REPLAYGAIN_TRACK_GAIN", text=[f"{gain_db:+.2f} dB"]))
+            t.add(TXXX(encoding=3, desc="REPLAYGAIN_TRACK_PEAK", text=[f"{peak:.6f}"]))
+        ver = t.version[1] if getattr(t, "version", None) else 4
+        f.save(v2_version=3 if ver == 3 else 4)                 # keep the file's own ID3 version
+        return
+    if not hasattr(t, "__setitem__") or type(f).__name__ in ("ASF",):
+        raise ValueError("this kind of file isn't tagged")
+    if bpm:                                                      # FLAC, Ogg, Opus (Vorbis comments)
+        t["BPM"] = str(int(round(bpm)))
+    if gain_db is not None:
+        t["REPLAYGAIN_TRACK_GAIN"] = f"{gain_db:+.2f} dB"
+        t["REPLAYGAIN_TRACK_PEAK"] = f"{peak:.6f}"
+    f.save()
+
+
+def write_tags():
+    """Writes the tempo (BPM) and volume (ReplayGain track gain and peak) into songs that don't have them.
+    Only fills in what's missing, only from DeepRhythm's tempos and measurements with a peak, and asks first."""
+    files = {k: os.path.join(LIB, f"dinoradio-{k}.tsv") for k in ("levels", "tempo", "vocals")}
+    lines = {k: last_lines(p) for k, p in files.items()}
+    print("Looking through the music folder...", flush=True)
+    candidates = []
+    for rel, full, size in songs_in(LIB):
+        lv, tp = lines["levels"].get(rel), lines["tempo"].get(rel)
+        bpm = float(tp[1]) if tp and len(tp) > 3 and tp[3] == "dr" and tp[1] and tp[2] == size else None
+        gain = peak = None
+        if lv and len(lv) > 8 and lv[7] == METHOD and lv[8] and lv[1] and lv[6] == size:
+            gain, peak = round(REF_LUFS - float(lv[1]), 2), float(lv[8])
+        if bpm or gain is not None:
+            candidates.append((rel, full, size, bpm, gain, peak))
+    print(f"Checking the tags of {len(candidates)} songs...", flush=True)
+
+    def check(c):
+        try:
+            return c, tags_present(c[1])
+        except Exception:
+            return c, (False, True, True)
+    todo = []
+    with concurrent.futures.ThreadPoolExecutor(8) as pool:
+        for (rel, full, size, bpm, gain, peak), (ok, has_bpm, has_rg) in pool.map(check, candidates):
+            if not ok:
+                continue
+            bpm = None if has_bpm else bpm
+            gain = None if has_rg else gain
+            if bpm or gain is not None:
+                todo.append((rel, full, size, bpm, gain, peak))
+    n_bpm = sum(1 for t in todo if t[3])
+    n_rg = sum(1 for t in todo if t[4] is not None)
+    if not todo:
+        print("\nEvery song already has its tags (or hasn't been measured yet) - nothing to write.")
+        return
+    print(f"\n{len(todo)} songs would get new tags: {n_bpm} a BPM tag, {n_rg} ReplayGain volume tags.")
+    print("Existing BPM and ReplayGain tags are never changed. For example:")
+    for rel, full, size, bpm, gain, peak in todo[:6]:
+        bits = ([f"BPM {int(round(bpm))}"] if bpm else []) + ([f"ReplayGain {gain:+.2f} dB, peak {peak:.3f}"] if gain is not None else [])
+        print(f"   {rel[-70:]}:  {', '.join(bits)}")
+    try:
+        with open("/dev/tty") as tty:
+            print("\nWrite these tags into the music files? [y/N] ", end="", flush=True)
+            answer = tty.readline().strip().lower()
+    except OSError:
+        answer = ""
+    if answer not in ("y", "yes"):
+        print("Nothing written.")
+        return
+    record = os.path.join(os.environ.get("SCRIPTS_DIR") or LIB, time.strftime("tags-written-%Y-%m-%d-%H%M.txt"))
+    rec = open(record, "w", encoding="utf-8")
+    rec.write("# Tags added by Dino's Radio's analyse-music. path<TAB>BPM<TAB>ReplayGain track gain<TAB>peak\n")
+    outs = {k: opened(p, "") if os.path.exists(p) else None for k, p in files.items()}
+    size_col = {"levels": 6, "tempo": 2, "vocals": 2}
+    started, count = time.time(), 0
+    try:
+        for rel, full, size, bpm, gain, peak in todo:
+            try:
+                add_tags(full, bpm, gain, peak)
+            except Exception as e:
+                print(f"  skipped {rel}: {e}")
+                continue
+            rec.write(f"{rel}\t{int(round(bpm)) if bpm else ''}\t{'' if gain is None else f'{gain:+.2f} dB'}\t"
+                      f"{'' if gain is None else f'{peak:.6f}'}\n")
+            rec.flush()
+            # the music is unchanged, so the results still hold - but the file's size may have changed a little,
+            # and size is how the radio matches them: record the new size so nothing is measured again
+            new = str(os.path.getsize(full))
+            if new != size:
+                for k, out in outs.items():
+                    old = lines[k].get(rel)
+                    if out is not None and old is not None and len(old) > size_col[k] and old[size_col[k]] == size:
+                        old = list(old)
+                        old[size_col[k]] = new
+                        out.write("\t".join(old) + "\n")
+                        out.flush()
+            count += 1
+            progress(count, len(todo), started, rel, "tagged")
+    finally:
+        rec.close()
+        for out in outs.values():
+            if out is not None:
+                out.close()
+    print(f"\nTags written to {count} songs. The list is in {record}")
+
+
 try:
     import imageio_ffmpeg
     ff = imageio_ffmpeg.get_ffmpeg_exe()
-    levels(ff)
-    tempo(ff)
-    vocals(ff)
-    print("\nFinished.")
+    if MODE == "--write-tags":
+        write_tags()
+    else:
+        levels(ff)
+        tempo(ff)
+        vocals(ff)
+        print("\nFinished.")
 except KeyboardInterrupt:
     print("\nStopped - run it again to carry on where it left off.")
 PY

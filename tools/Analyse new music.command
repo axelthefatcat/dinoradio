@@ -3,6 +3,8 @@
 #   1 - installs the analysis tools if they aren't there (about 2 GB, once) and analyses the music:
 #       the volume and endings of new songs, and when the singing starts. Songs already done are skipped.
 #   2 - removes the analysis tools from this Mac again. The results stay on the NAS for the radio.
+#   3 - writes the tempo (BPM) and volume (ReplayGain) into the songs' own tags - only where they're
+#       missing, and only after showing what it would do and asking.
 cd "$(dirname "$0")" || exit 1
 HOME_DIR="$HOME/dj-voice"
 HUB="$HOME/.cache/torch/hub"
@@ -14,11 +16,13 @@ echo "Dino's Radio - music analysis"
 echo
 echo "  1) Install the tools (if needed) and analyse the music"
 echo "  2) Remove the tools from this Mac"
+echo "  3) Write the tempo and volume into the songs' tags (after analysing; asks first)"
 echo
-read -r -p "Choose 1 or 2: " choice
+read -r -p "Choose 1, 2 or 3: " choice
+export SCRIPTS_DIR="$PWD"
 
 case "$choice" in
-1)
+1|3)
   # The music folder is remembered in music-folder.txt beside this script (relative to it, so it works
   # from any Mac that has the share connected). The first time, it asks.
   SAVED="music-folder.txt"
@@ -43,9 +47,18 @@ case "$choice" in
     fi
   done
   echo "Music folder: $MUSIC"
-  bash ./analyse-music.sh "$MUSIC"
-  echo
-  echo "Run this again and choose 2 to remove the tools when you've finished (the results stay on the NAS)."
+  if [ "$choice" = 3 ]; then
+    if pgrep -f "analyse-music\.sh" >/dev/null 2>&1; then
+      echo "The analysis is still running in another window - let it finish first, then try again."
+      close "Nothing written" 1
+    fi
+    bash ./analyse-music.sh "$MUSIC" --write-tags
+  else
+    bash ./analyse-music.sh "$MUSIC"
+    echo
+    echo "Run this again and choose 3 to write the tempo and volume into the songs' tags,"
+    echo "or 2 to remove the tools when you've finished (the results stay on the NAS)."
+  fi
   close
   ;;
 2)
