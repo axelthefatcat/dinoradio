@@ -80,11 +80,26 @@ def opened(path, header):
     return f
 
 
+def ahead(pool, fn, items, n):
+    """Like pool.map, but only ever n jobs ahead - so finished results (whole decoded songs, say) can't
+    pile up in memory faster than they're used."""
+    import collections
+    items = iter(items)
+    jobs = collections.deque(pool.submit(fn, x) for _, x in zip(range(n), items))
+    while jobs:
+        job = jobs.popleft()
+        for x in items:
+            jobs.append(pool.submit(fn, x))
+            break
+        yield job.result()
+
+
 def progress(count, total, started, label, what):
     if count % 10 == 0 or count == total:
         each = (time.time() - started) / count
-        print(f"  {count} of {total} - {each:.1f}s a song - about {(total - count) * each / 3600:.1f} hours to go"
-              f"   ({label[:55]}: {what})", flush=True)
+        name = os.path.splitext(os.path.basename(label))[0]
+        print(f"  {count} of {total} - {each:.1f}s each - {(total - count) * each / 3600:.1f} hours to go"
+              f"  ({name[:40]}: {what})", flush=True)
 
 
 # ------------------------------------------------------------------ 1. volume and shape
@@ -249,8 +264,8 @@ def tempo(ff):
         except Exception as e:
             return song, None, e
 
-    with concurrent.futures.ThreadPoolExecutor(4) as pool:
-        for (rel, full, size), got, err in pool.map(load, todo):
+    with concurrent.futures.ThreadPoolExecutor(3) as pool:
+        for (rel, full, size), got, err in ahead(pool, load, todo, 4):
             if err is not None:
                 print(f"  skipped {rel}: {err}")
                 continue
@@ -266,6 +281,7 @@ def tempo(ff):
             out.write(f"{rel}\t{'' if not bpm else bpm}\t{size}\t{method}\n")
             out.flush()
             count += 1
+            got = None                       # let the decoded song go
             progress(count, len(todo), started, rel, f"{bpm:.0f} BPM" if bpm else "no beat found")
     out.close()
 

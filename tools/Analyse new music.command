@@ -52,9 +52,9 @@ case "$choice" in
       echo "The analysis is still running in another window - let it finish first, then try again."
       close "Nothing written" 1
     fi
-    bash ./analyse-music.sh "$MUSIC" --write-tags
+    bash ./analyse-music.sh "$MUSIC" --write-tags || close "It stopped unexpectedly - run it again to carry on" 1
   else
-    bash ./analyse-music.sh "$MUSIC"
+    bash ./analyse-music.sh "$MUSIC" || close "It stopped unexpectedly (what it had done is saved) - run it again to carry on" 1
     echo
     echo "Run this again and choose 3 to write the tempo and volume into the songs' tags,"
     echo "or 2 to remove the tools when you've finished (the results stay on the NAS)."
