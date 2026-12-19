@@ -411,6 +411,12 @@ them too:
   Plex, Navidrome and many phone apps; Apple's own players use Sound Check instead). The gain is worked
   out for ReplayGain's usual reference of −18 LUFS.
 
+Before writing, it checks songs you have more than one copy of: the same title, with the same artist
+or nearly the same length (an album version and a single, say). The usual tempo mistake is reading a
+song at double or half its speed, so where copies disagree by exactly that, all of them get the slower
+reading. It shows the ones it corrected, saves the full list in `tempo-check-….txt` next to the script,
+and puts the same correction in `dinoradio-tempo.tsv`, so the radio agrees.
+
 It **replaces** any BPM and ReplayGain *track* tags already in a song with the new measurements,
 including other spellings of them and old-style MP3 ReplayGain (RVA2) frames; songs whose tags already
 match are left alone, so running it again is quick. ReplayGain *album* tags are left as they are, and

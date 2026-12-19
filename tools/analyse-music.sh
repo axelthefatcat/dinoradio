@@ -385,6 +385,78 @@ def last_lines(path):
     return out
 
 
+def song_name(full):
+    """(artist, title, length in seconds) from a file's tags, falling back to an "Artist - Title" file name."""
+    import mutagen
+    artist = title = ""
+    length = 0.0
+    try:
+        f = mutagen.File(full, easy=True)
+        if f is not None:
+            length = float(getattr(f.info, "length", 0) or 0)
+            if f.tags is not None:
+                artist = str((f.tags.get("artist") or [""])[0])
+                title = str((f.tags.get("title") or [""])[0])
+    except Exception:
+        pass
+    if not title:
+        parts = [p.strip() for p in os.path.splitext(os.path.basename(full))[0].split(" - ")]
+        parts = [p for p in parts if not re.fullmatch(r"[\d.\s]+", p)]     # drop track numbers
+        if len(parts) >= 2:
+            artist, title = parts[0], " - ".join(parts[1:])
+        elif parts:
+            title = parts[0]
+    return artist, title, length
+
+
+def plain(s):
+    """For comparing names: lower case, without (Remastered), [Single Version], feat. ... and punctuation."""
+    s = re.sub(r"[\(\[].*?[\)\]]", " ", s.lower())
+    s = re.split(r"\s(?:feat\.?|ft\.?|featuring)\s", s)[0]
+    return re.sub(r"[^a-z0-9]+", "", s)
+
+
+def tempo_check(songs):
+    """Songs that appear more than once (same title, and the same artist or nearly the same length) should
+    have the same tempo. Where copies disagree by double or half - the usual tempo mistake - all of them get
+    the slower reading. songs: [(rel, artist, title, length, bpm)]. Returns ({rel: new bpm}, [group report])."""
+    by_title = {}
+    for s in songs:
+        if s[4] and plain(s[2]):
+            by_title.setdefault(plain(s[2]), []).append(s)
+    fixes, report = {}, []
+    for same in by_title.values():
+        if len(same) < 2:
+            continue
+        # join copies with the same artist, or within 8% of each other's length (a cover with the same title
+        # and a different length is a different song)
+        group = {i: i for i in range(len(same))}
+        def top(i):
+            while group[i] != i:
+                i = group[i]
+            return i
+        for i in range(len(same)):
+            for j in range(i + 1, len(same)):
+                a, b = same[i], same[j]
+                if (plain(a[1]) and plain(a[1]) == plain(b[1])) or \
+                        (a[3] and b[3] and abs(a[3] - b[3]) <= 0.08 * max(a[3], b[3])):
+                    group[top(j)] = top(i)
+        groups = {}
+        for i, s in enumerate(same):
+            groups.setdefault(top(i), []).append(s)
+        for g in groups.values():
+            if len(g) < 2:
+                continue
+            slow = min(s[4] for s in g)
+            if all(abs(s[4] - slow) <= 0.04 * slow or abs(s[4] - 2 * slow) <= 0.06 * slow for s in g) \
+                    and any(abs(s[4] - 2 * slow) <= 0.06 * slow for s in g):
+                for s in g:
+                    if abs(s[4] - 2 * slow) <= 0.06 * slow:
+                        fixes[s[0]] = slow
+                report.append((g, slow))
+    return fixes, report
+
+
 def tags_present(full):
     """(can tag this file, its BPM tag or "", its ReplayGain track gain or "") - to skip songs already right"""
     import mutagen
@@ -481,12 +553,43 @@ def write_tags():
 
     def check(c):
         try:
-            return c, tags_present(c[1])
+            return c, tags_present(c[1]), song_name(c[1])
         except Exception:
-            return c, (False, "", "")
-    todo, replacing = [], [0, 0]
+            return c, (False, "", ""), ("", "", 0.0)
     with concurrent.futures.ThreadPoolExecutor(8) as pool:
-        for (rel, full, size, bpm, gain, peak), (ok, old_bpm, old_gain) in pool.map(check, candidates):
+        checked = list(ahead(pool, check, candidates, 16))
+
+    # copies of the same song should agree on the tempo (see tempo_check)
+    fixes, report = tempo_check([(c[0], n[0], n[1], n[2], c[3]) for c, _t, n in checked if c[3]])
+    if fixes:
+        review = os.path.join(os.environ.get("SCRIPTS_DIR") or LIB, time.strftime("tempo-check-%Y-%m-%d-%H%M%S.txt"))
+        with open(review, "w", encoding="utf-8") as r:
+            r.write("# Songs that appear more than once whose tempos disagreed by double or half - all given the "
+                    "slower one.\n# BPM measured<TAB>BPM used<TAB>path\n")
+            for g, slow in sorted(report, key=lambda x: x[0][0][2].lower()):
+                for s in g:
+                    r.write(f"{s[4]:.0f}\t{slow:.0f}\t{s[0]}\n")
+                r.write("\n")
+        print(f"\nTempo check: {len(fixes)} songs read at double the speed of another copy of the same song - "
+              f"they'll use the slower tempo. For example:")
+        for g, slow in report[:5]:
+            print(f"   {g[0][1]} - {g[0][2]}: " + ", ".join(f"{s[4]:.0f}" for s in g) + f"  ->  {slow:.0f} BPM")
+        print(f"   (all of them are listed in {review})")
+        # the radio's tempo file gets the same correction
+        tempo_out = opened(files["tempo"], "")
+        for rel, bpm in fixes.items():
+            old = lines["tempo"].get(rel)
+            if old and len(old) > 3:
+                old = list(old)
+                old[1] = f"{bpm:.1f}"
+                lines["tempo"][rel] = old
+                tempo_out.write("\t".join(old) + "\n")
+        tempo_out.close()
+        checked = [((c[0], c[1], c[2], fixes.get(c[0], c[3]), c[4], c[5]), t, n) for c, t, n in checked]
+
+    todo, replacing = [], [0, 0]
+    if True:
+        for (rel, full, size, bpm, gain, peak), (ok, old_bpm, old_gain), _name in checked:
             if not ok:
                 continue
             if bpm and old_bpm == str(int(round(bpm))):
