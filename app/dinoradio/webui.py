@@ -154,6 +154,7 @@ PAGE = r"""<!DOCTYPE html>
   .pane .mixtools input[type=search] { padding: 5px 10px; }
   .pane[hidden] { display: none; }
   .small { font-size: 12px; }
+  .bpm { color: var(--muted); font-weight: 400; font-size: .82em; white-space: nowrap; }
   .keys input[type=text] { background: var(--panel2); border: 1px solid var(--line); color: var(--text);
     border-radius: 8px; padding: 5px 9px; font: inherit; }
   #keyAddr { width: 230px; margin: 4px 4px 6px 0; }
@@ -501,6 +502,9 @@ $("resetMix").onclick = () => {
 };
 loadMix();
 
+// a song's tempo, in brackets after its name
+const bpm = b => b ? ` <span class="bpm">(${b} BPM)</span>` : "";
+
 // the progress bar moves on between refreshes
 let prog = null;
 const mmss = t => { t = Math.max(0, Math.round(t)); return Math.floor(t / 60) + ":" + String(t % 60).padStart(2, "0"); };
@@ -574,7 +578,7 @@ async function refresh() {
     st.textContent = s.state + (s.state === "STANDBY" && s.standby_minutes != null ? " · " + s.standby_minutes + " min" : "");
     st.className = "badge " + (s.state === "ON AIR" ? "onair" : s.state === "STANDBY" ? "standby" : "off");
     const now = s.now || {};
-    $("nowTitle").innerHTML = esc(now.title || "—") + chip(now.chart);
+    $("nowTitle").innerHTML = esc(now.title || "—") + bpm(now.bpm) + chip(now.chart);
     $("nowArtist").textContent = now.kind === "standby" ? "Standby track" : (now.artist || "");
     $("nowDj").hidden = !now.dj || now.dj === "(standby message)";
     $("nowDj").textContent = now.dj ? "“" + now.dj + "”" : "";
@@ -587,7 +591,7 @@ async function refresh() {
       const who = esc(c.presenter || "DJ");
       const dj = c.dj === "ready" || c.dj === "on" ? ` <span class="chip" title="${esc(c.script || "")}">${who}</span>` :
                  c.dj === "waiting" ? ` <span class="sb">${who} voicing</span>` : "";
-      return `<li><span class="when">${esc(c.eta || "")}</span><span class="what">${esc(c.title)} <span class="a">· ` +
+      return `<li><span class="when">${esc(c.eta || "")}</span><span class="what">${esc(c.title)}${bpm(c.bpm)} <span class="a">· ` +
         (c.kind === "standby" ? "standby" : esc(c.artist)) + `</span>${chip(c.chart)}${dj}</span>` +
         `<span class="in">${c.in_min != null ? (n === 0 ? "next" : c.in_min < 1 ? "in under a min" : "in " + c.in_min + " min") : ""}</span></li>`;
     }).join("") : '<li class="muted">Nothing planned yet</li>';
@@ -617,7 +621,7 @@ async function refresh() {
     $("stream").innerHTML = '<a style="color:var(--blue)" href="' + esc(streamUrl) + '">' + esc(streamUrl) + '</a>';
     const pl = s.played || [];
     $("played").innerHTML = pl.length ? pl.map(h =>
-      `<li><span class="when">${esc(h.at)}</span><span class="what">${esc(h.title)} <span class="a">· ${esc(h.artist)}</span>` +
+      `<li><span class="when">${esc(h.at)}</span><span class="what">${esc(h.title)}${bpm(h.bpm)} <span class="a">· ${esc(h.artist)}</span>` +
       chip(h.chart) + (h.kind === "standby" ? ' <span class="sb">standby</span>' : '') + `</span></li>`).join("") :
       '<li class="muted">Nothing yet</li>';
     $("updated").textContent = "updated " + new Date().toLocaleTimeString();

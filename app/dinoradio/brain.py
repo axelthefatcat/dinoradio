@@ -163,7 +163,7 @@ class Brain:
             self.picker.played(item.row)
             self.load_failures = 0
         self.history.insert(0, (time.strftime("%H:%M"), item.artist, item.title, item.kind, self._chart(item.row),
-                                item.path, (item.row or {}).get("album") or "", time.time()))
+                                item.path, (item.row or {}).get("album") or "", time.time(), self._bpm(item.row)))
         del self.history[20:]
         when = ""
         if item.voice and item.talk_at is not None:
@@ -835,7 +835,8 @@ class Brain:
             "backup": self.backup_message,
             "weather": self.weather.message,
             "history": self.history[:10],
-            "played": [{"at": h[0], "artist": h[1], "title": h[2], "kind": h[3], "chart": h[4] if len(h) > 4 else None}
+            "played": [{"at": h[0], "artist": h[1], "title": h[2], "kind": h[3], "chart": h[4] if len(h) > 4 else None,
+                        "bpm": h[8] if len(h) > 8 else None}
                        for h in self.history[1 if self.now is not None else 0:][:5]],
             "stream": f"http://<this pi>:{self.s.icecast_port}/{self.s.stream_mount}",
             "uptime_minutes": round((time.time() - self.started) / 60),
@@ -873,10 +874,17 @@ class Brain:
     def _item_info(self, i):
         if i is None:
             return None
-        d = {"kind": i.kind, "artist": i.artist, "title": i.title, "dj": i.script or None}
+        d = {"kind": i.kind, "artist": i.artist, "title": i.title, "dj": i.script or None,
+             "bpm": self._bpm(i.row)}
         if self._chart(i.row):
             d["chart"] = self._chart(i.row)
         return d
+
+    @staticmethod
+    def _bpm(row):
+        """The song's tempo as a whole number, or None if not known."""
+        b = bpm_of(row) if row is not None else None
+        return int(round(b)) if b else None
 
     def _upcoming(self, count):
         """The next few songs - queued first, then planned - with roughly when each will start."""
@@ -904,7 +912,7 @@ class Brain:
         return out[:count]
 
     def _coming(self, e):
-        info = {"artist": e["row"]["artist"], "title": e["row"]["title"], "dj": None}
+        info = {"artist": e["row"]["artist"], "title": e["row"]["title"], "dj": None, "bpm": self._bpm(e["row"])}
         if e["talk"] and self.dj.available:
             voice = self._voice(e.get("p", 0))
             info["dj"] = "ready" if self.voices.ready(self.dj.intro(e["row"]), voices.KEEP, voice) else "waiting"

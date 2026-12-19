@@ -142,7 +142,7 @@ def now_playing(brain, art):
         row = n.row or {}
         now = {"artist": n.artist, "title": n.title, "album": row.get("album") or "",
                "year": row.get("year") or row.get("tag_year") or None,
-               "chart": brain._chart(n.row), "kind": n.kind, "dj": n.script or None,
+               "chart": brain._chart(n.row), "kind": n.kind, "dj": n.script or None, "bpm": brain._bpm(n.row),
                "presenter": st.get("presenter"),
                "started_at": round(time.time() - elapsed, 1), "elapsed": round(elapsed, 1),
                "length": round(length, 1), "id": _art_id(n.path) if n.path else None}
@@ -151,7 +151,7 @@ def now_playing(brain, art):
     nxt = []
     for c in st.get("upcoming") or []:
         d = {"artist": c.get("artist"), "title": c.get("title"), "album": c.get("album") or "",
-             "chart": c.get("chart"), "kind": c.get("kind"), "eta": c.get("eta_ts"),
+             "chart": c.get("chart"), "kind": c.get("kind"), "eta": c.get("eta_ts"), "bpm": c.get("bpm"),
              "presenter": c.get("presenter")}
         d.update(art.links(c.get("path")))
         nxt.append(d)
@@ -160,7 +160,8 @@ def now_playing(brain, art):
     skip = 1 if n is not None else 0
     for h in brain.history[skip:skip + 5]:
         d = {"artist": h[1], "title": h[2], "kind": h[3], "chart": h[4] if len(h) > 4 else None,
-             "album": h[6] if len(h) > 6 else "", "started_at": round(h[7]) if len(h) > 7 else None}
+             "album": h[6] if len(h) > 6 else "", "started_at": round(h[7]) if len(h) > 7 else None,
+             "bpm": h[8] if len(h) > 8 else None}
         d.update(art.links(h[5] if len(h) > 5 else None))
         played.append(d)
     out["played"] = played
