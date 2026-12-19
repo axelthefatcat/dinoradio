@@ -587,11 +587,24 @@ def write_tags():
         tempo_out.close()
         checked = [((c[0], c[1], c[2], fixes.get(c[0], c[3]), c[4], c[5]), t, n) for c, t, n in checked]
 
+    # A BPM tag that's different from the one this script last wrote has been corrected by hand since:
+    # keep it. (What was written is in the tags-written-....txt lists.)
+    written = {}
+    folder = os.environ.get("SCRIPTS_DIR") or LIB
+    for name in sorted(n for n in os.listdir(folder) if n.startswith("tags-written-") and n.endswith(".txt")):
+        for line in open(os.path.join(folder, name), encoding="utf-8", errors="replace"):
+            p = line.rstrip("\n").split("\t")
+            if len(p) > 1 and p[1] and not p[0].startswith("#"):
+                written[nfc(p[0])] = p[1]
+    kept = []
     todo, replacing = [], [0, 0]
     if True:
         for (rel, full, size, bpm, gain, peak), (ok, old_bpm, old_gain), _name in checked:
             if not ok:
                 continue
+            if bpm and old_bpm and rel in written and old_bpm.split(".")[0] != written[rel]:
+                kept.append((rel, old_bpm, bpm))             # corrected by hand since: leave it
+                bpm = None
             if bpm and old_bpm == str(int(round(bpm))):
                 bpm = None                                   # already right
             if gain is not None and old_gain.replace(" ", "").lower() == f"{gain:+.2f}db":
@@ -602,6 +615,10 @@ def write_tags():
                 replacing[1] += bool(gain is not None and old_gain)
     n_bpm = sum(1 for t in todo if t[3])
     n_rg = sum(1 for t in todo if t[4] is not None)
+    if kept:
+        print(f"\nKeeping {len(kept)} BPM tags that have been changed by hand since they were written, e.g.:")
+        for rel, old_bpm, bpm in kept[:5]:
+            print(f"   {rel[-60:]}: keeping {old_bpm} (measured {bpm:.0f})")
     if not todo:
         print("\nEvery song's tags already match (or it hasn't been measured yet) - nothing to write.")
         return

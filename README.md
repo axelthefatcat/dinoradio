@@ -417,6 +417,10 @@ song at double or half its speed, so where copies disagree by exactly that, all 
 reading. It shows the ones it corrected, saves the full list in `tempo-check-….txt` next to the script,
 and puts the same correction in `dinoradio-tempo.tsv`, so the radio agrees.
 
+If a song's tempo is wrong (a slow ballad read at double speed, say), set its BPM tag yourself in any
+tagger. The script remembers what it wrote (in the `tags-written-….txt` lists), so a BPM tag that's
+been changed since is treated as your correction and never overwritten, and the radio uses it too.
+
 It **replaces** any BPM and ReplayGain *track* tags already in a song with the new measurements,
 including other spellings of them and old-style MP3 ReplayGain (RVA2) frames; songs whose tags already
 match are left alone, so running it again is quick. ReplayGain *album* tags are left as they are, and
