@@ -411,10 +411,13 @@ them too:
   Plex, Navidrome and many phone apps; Apple's own players use Sound Check instead). The gain is worked
   out for ReplayGain's usual reference of −18 LUFS.
 
-It **only fills in tags that are missing**: a song that already has a BPM or ReplayGain tag keeps it.
-Nothing else in the file changes. It first shows how many songs it would tag, with examples, and asks
-before writing anything. It also saves a list of every file it changed (`tags-written-….txt`, next to
-the script). If adding a tag changes a file's size, the results files are updated to match, so the
+It **replaces** any BPM and ReplayGain *track* tags already in a song with the new measurements,
+including other spellings of them and old-style MP3 ReplayGain (RVA2) frames; songs whose tags already
+match are left alone, so running it again is quick. ReplayGain *album* tags are left as they are, and
+nothing else in the file changes. It first shows how many songs it would tag and how many of those
+replace existing tags, with examples ("BPM 120 (was 80)"), and asks before writing anything. It also
+saves a list of every file it changed, with the old values (`tags-written-….txt`, next to the script),
+so any change can be looked up. If adding a tag changes a file's size, the results files are updated to match, so the
 radio doesn't measure those songs again.
 
 It writes to your music files over the network, so do it after a backup. Run **1** first: the peak

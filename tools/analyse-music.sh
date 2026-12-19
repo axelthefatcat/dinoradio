@@ -386,21 +386,32 @@ def last_lines(path):
 
 
 def tags_present(full):
-    """(can tag this file, has a BPM tag, has a ReplayGain track gain)"""
+    """(can tag this file, its BPM tag or "", its ReplayGain track gain or "") - to skip songs already right"""
     import mutagen
     from mutagen.id3 import ID3
     f = mutagen.File(full)
     if f is None:
-        return False, False, False
+        return False, "", ""
     tags = f.tags
     if tags is None:
-        return True, False, False
+        return True, "", ""
+    def first(v):
+        v = v[0] if isinstance(v, (list, tuple)) and v else v
+        return (bytes(v).decode("utf-8", "replace") if isinstance(v, (bytes, bytearray)) else str(v or "")).strip()
     if isinstance(tags, ID3):
-        return (True, bool(tags.getall("TBPM")),
-                any(str(fr.desc).lower() == "replaygain_track_gain" for fr in tags.getall("TXXX")) or bool(tags.getall("RVA2")))
-    keys = [str(k).lower() for k in tags.keys()]
-    return (True, any(k in ("bpm", "tmpo", "tempo") or k.endswith(":bpm") for k in keys),
-            any(k.endswith("replaygain_track_gain") for k in keys))
+        bpm = first(tags.getall("TBPM")[0].text) if tags.getall("TBPM") else ""
+        gain = next((first(fr.text) for fr in tags.getall("TXXX") if str(fr.desc).lower() == "replaygain_track_gain"), "")
+        if tags.getall("RVA2") and not gain:
+            gain = "RVA2"                                    # old-style ReplayGain: replaced too
+        return True, bpm, gain
+    bpm = gain = ""
+    for k, v in tags.items():
+        k = str(k).lower()
+        if k in ("bpm", "tmpo", "tempo") or k.endswith(":bpm"):
+            bpm = first(v)
+        elif k.endswith("replaygain_track_gain"):
+            gain = first(v)
+    return True, bpm, gain
 
 
 def add_tags(full, bpm, gain_db, peak):
@@ -415,6 +426,8 @@ def add_tags(full, bpm, gain_db, peak):
         if bpm:
             f["tmpo"] = [int(round(bpm))]
         if gain_db is not None:
+            for k in [k for k in f.keys() if k.lower().endswith(("replaygain_track_gain", "replaygain_track_peak"))]:
+                del f[k]
             f["----:com.apple.iTunes:replaygain_track_gain"] = [MP4FreeForm(f"{gain_db:+.2f} dB".encode())]
             f["----:com.apple.iTunes:replaygain_track_peak"] = [MP4FreeForm(f"{peak:.6f}".encode())]
         f.save()
@@ -424,8 +437,13 @@ def add_tags(full, bpm, gain_db, peak):
     t = f.tags
     if isinstance(t, ID3):                                       # MP3, AIFF, WAV
         if bpm:
+            t.delall("TBPM")
             t.add(TBPM(encoding=3, text=[str(int(round(bpm)))]))
         if gain_db is not None:
+            for fr in list(t.getall("TXXX")):
+                if str(fr.desc).lower() in ("replaygain_track_gain", "replaygain_track_peak"):
+                    del t[fr.HashKey]
+            t.delall("RVA2")                                 # old-style ReplayGain
             t.add(TXXX(encoding=3, desc="REPLAYGAIN_TRACK_GAIN", text=[f"{gain_db:+.2f} dB"]))
             t.add(TXXX(encoding=3, desc="REPLAYGAIN_TRACK_PEAK", text=[f"{peak:.6f}"]))
         ver = t.version[1] if getattr(t, "version", None) else 4
@@ -434,6 +452,8 @@ def add_tags(full, bpm, gain_db, peak):
     if not hasattr(t, "__setitem__") or type(f).__name__ in ("ASF",):
         raise ValueError("this kind of file isn't tagged")
     if bpm:                                                      # FLAC, Ogg, Opus (Vorbis comments)
+        for k in [k for k in t.keys() if k.lower() in ("tempo",)]:
+            del t[k]
         t["BPM"] = str(int(round(bpm)))
     if gain_db is not None:
         t["REPLAYGAIN_TRACK_GAIN"] = f"{gain_db:+.2f} dB"
@@ -442,8 +462,9 @@ def add_tags(full, bpm, gain_db, peak):
 
 
 def write_tags():
-    """Writes the tempo (BPM) and volume (ReplayGain track gain and peak) into songs that don't have them.
-    Only fills in what's missing, only from DeepRhythm's tempos and measurements with a peak, and asks first."""
+    """Writes the tempo (BPM) and volume (ReplayGain track gain and peak) into the songs, replacing any
+    already there. Only from DeepRhythm's tempos and measurements with a peak; songs whose tags already
+    match are left alone; asks first."""
     files = {k: os.path.join(LIB, f"dinoradio-{k}.tsv") for k in ("levels", "tempo", "vocals")}
     lines = {k: last_lines(p) for k, p in files.items()}
     print("Looking through the music folder...", flush=True)
@@ -462,26 +483,33 @@ def write_tags():
         try:
             return c, tags_present(c[1])
         except Exception:
-            return c, (False, True, True)
-    todo = []
+            return c, (False, "", "")
+    todo, replacing = [], [0, 0]
     with concurrent.futures.ThreadPoolExecutor(8) as pool:
-        for (rel, full, size, bpm, gain, peak), (ok, has_bpm, has_rg) in pool.map(check, candidates):
+        for (rel, full, size, bpm, gain, peak), (ok, old_bpm, old_gain) in pool.map(check, candidates):
             if not ok:
                 continue
-            bpm = None if has_bpm else bpm
-            gain = None if has_rg else gain
+            if bpm and old_bpm == str(int(round(bpm))):
+                bpm = None                                   # already right
+            if gain is not None and old_gain.replace(" ", "").lower() == f"{gain:+.2f}db":
+                gain = None
             if bpm or gain is not None:
-                todo.append((rel, full, size, bpm, gain, peak))
+                todo.append((rel, full, size, bpm, gain, peak, old_bpm, old_gain))
+                replacing[0] += bool(bpm and old_bpm)
+                replacing[1] += bool(gain is not None and old_gain)
     n_bpm = sum(1 for t in todo if t[3])
     n_rg = sum(1 for t in todo if t[4] is not None)
     if not todo:
-        print("\nEvery song already has its tags (or hasn't been measured yet) - nothing to write.")
+        print("\nEvery song's tags already match (or it hasn't been measured yet) - nothing to write.")
         return
-    print(f"\n{len(todo)} songs would get new tags: {n_bpm} a BPM tag, {n_rg} ReplayGain volume tags.")
-    print("Existing BPM and ReplayGain tags are never changed. For example:")
-    for rel, full, size, bpm, gain, peak in todo[:6]:
-        bits = ([f"BPM {int(round(bpm))}"] if bpm else []) + ([f"ReplayGain {gain:+.2f} dB, peak {peak:.3f}"] if gain is not None else [])
-        print(f"   {rel[-70:]}:  {', '.join(bits)}")
+    print(f"\n{len(todo)} songs would get tags: {n_bpm} a BPM tag ({replacing[0]} replacing one already there), "
+          f"{n_rg} ReplayGain volume tags ({replacing[1]} replacing ones already there). For example:")
+    shown = sorted(todo, key=lambda t: not (t[6] or t[7]))[:8]          # show some replacements first
+    for rel, full, size, bpm, gain, peak, old_bpm, old_gain in shown:
+        bits = ([f"BPM {int(round(bpm))}" + (f" (was {old_bpm})" if old_bpm else "")] if bpm else []) + \
+               ([f"ReplayGain {gain:+.2f} dB" + (f" (was {old_gain})" if old_gain else "") + f", peak {peak:.3f}"]
+                if gain is not None else [])
+        print(f"   {rel[-60:]}:  {', '.join(bits)}")
     try:
         with open("/dev/tty") as tty:
             print("\nWrite these tags into the music files? [y/N] ", end="", flush=True)
@@ -491,21 +519,22 @@ def write_tags():
     if answer not in ("y", "yes"):
         print("Nothing written.")
         return
-    record = os.path.join(os.environ.get("SCRIPTS_DIR") or LIB, time.strftime("tags-written-%Y-%m-%d-%H%M.txt"))
-    rec = open(record, "w", encoding="utf-8")
-    rec.write("# Tags added by Dino's Radio's analyse-music. path<TAB>BPM<TAB>ReplayGain track gain<TAB>peak\n")
+    record = os.path.join(os.environ.get("SCRIPTS_DIR") or LIB, time.strftime("tags-written-%Y-%m-%d-%H%M%S.txt"))
+    rec = open(record, "a", encoding="utf-8")
+    rec.write("# Tags written by Dino's Radio's analyse-music. path<TAB>BPM<TAB>ReplayGain track gain<TAB>peak"
+              "<TAB>BPM before<TAB>ReplayGain before\n")
     outs = {k: opened(p, "") if os.path.exists(p) else None for k, p in files.items()}
     size_col = {"levels": 6, "tempo": 2, "vocals": 2}
     started, count = time.time(), 0
     try:
-        for rel, full, size, bpm, gain, peak in todo:
+        for rel, full, size, bpm, gain, peak, old_bpm, old_gain in todo:
             try:
                 add_tags(full, bpm, gain, peak)
             except Exception as e:
                 print(f"  skipped {rel}: {e}")
                 continue
             rec.write(f"{rel}\t{int(round(bpm)) if bpm else ''}\t{'' if gain is None else f'{gain:+.2f} dB'}\t"
-                      f"{'' if gain is None else f'{peak:.6f}'}\n")
+                      f"{'' if gain is None else f'{peak:.6f}'}\t{old_bpm if bpm else ''}\t{old_gain if gain is not None else ''}\n")
             rec.flush()
             # the music is unchanged, so the results still hold - but the file's size may have changed a little,
             # and size is how the radio matches them: record the new size so nothing is measured again
