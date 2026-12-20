@@ -147,9 +147,10 @@ Open the status page (`http://<the Pi>:8080`) on any phone or computer on your n
   59% : 41%).
 - **Decades:** every decade in your library, with how many songs are from each. Pick one or
   several (60s + 70s, say); none picked means all of them.
-- **Tempo:** **Chilled** (under 95 beats a minute), **Mid-tempo** (95–125) and **Upbeat** (125 and
-  over), plus **Tempo unknown** for songs without one. Pick one or several, e.g. *80s + Upbeat* for a
-  party. Tempos come from BPM tags, or from analysing your music on a Mac (see below).
+- **Tempo**, in beats per minute: **Chilled** (under 80), **Relaxed** (80–99), **Mid-tempo** (100–114),
+  **Lively** (115–127) and **Upbeat** (128 and over), plus **Tempo unknown** for songs without one. Pick
+  one or several, e.g. *80s + Lively + Upbeat* for a party. Tempos come from BPM tags, or from analysing
+  your music on a Mac (see below).
 - **Genres:** the genres in your library, most common first, with how many songs have each. Type
   in the search box to find rarer ones.
 - **Styles:** the styles from the comment tags. When genres or decades are chosen, only the styles
@@ -176,8 +177,13 @@ Once songs have a tempo, the radio uses it even when no tempo is chosen in the M
   fast dance track. It's only a preference: any song can still follow any other, and songs
   without a tempo take their chances in the middle.
 - **Calmer nights:** from 11pm to 7am it leans towards slower songs.
-- **The DJ notices:** on the occasions it does go from chilled to upbeat, or back, the DJ sometimes
-  says so (*"Let's pick up the pace."*, *"Let's slow things down a little."*).
+- **The DJ notices:** on the occasions it does jump three tempo groups or more (chilled to lively, say),
+  the DJ sometimes says so (*"Let's pick up the pace."*, *"Let's slow things down a little."*).
+- **Correcting a tempo:** the status page shows each song's tempo after its name. If the song on air
+  has been read at double or half its real speed, press **½** or **×2** under it. The radio uses the
+  corrected tempo straight away, and the next time you run *Analyse new music → 3* on the Mac it writes
+  it into the song's BPM tag. (The Mac finds the radio as `dinoradio.local`; if that doesn't work, put
+  the radio's address, e.g. `192.168.1.222:8080`, in a file called `radio-address.txt` next to the script.)
 
 A song's own BPM tag always wins. Otherwise the tempo comes from the Mac analysis, which uses
 [DeepRhythm](https://github.com/bleugreen/deeprhythm), a model trained on real songs. Simple beat
@@ -601,6 +607,21 @@ It can't change anything, and it only serves pictures for songs just played, pla
 so unlike the status page it's safe to put online: add a second reverse-proxy rule, e.g.
 `https://radio-info.your-domain` → `http://<the Pi>:8091`. Set `now_playing_port` under `[web]`
 in the settings to move it, or to `0` to turn it off.
+
+## Watching it on a TV
+
+`http://<the Pi>:8091/tv` is a full-screen page made for a TV's web browser: on a Fire TV, the free
+**Silk** browser from the Amazon Appstore. It plays the radio and shows big cover art (changing to the
+artist's picture half-way through), the title, artist, album, chart position and tempo, a progress bar,
+the DJ's words, and what's coming up and just played. Press **OK** on the remote once to start the
+sound (browsers need one press before they play anything); after that it carries on by itself,
+reconnects if the stream drops, and changes picture a few seconds after each new song starts on the Pi,
+when you hear it. Bookmark it once and it's two presses away.
+
+At home that's all: it plays the stream straight from the Pi. Through the now-playing reverse proxy
+(e.g. `https://radio-info.your-domain/tv`) it needs a listening key: `…/tv?key=<key>`, made on the
+status page like any other. If the picture changes too early or late for your TV, add `&lag=8` (or
+another number of seconds; the default is 6).
 
 ## Listening in Dino's Jukebox on an iPhone
 

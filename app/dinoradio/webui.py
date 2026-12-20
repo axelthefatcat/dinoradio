@@ -60,6 +60,10 @@ def serve(brain, port: int):
                 st["stream_port"] = brain.s.icecast_port
                 st["stream_mount"] = brain.s.stream_mount
                 self._send(json.dumps(st), "application/json")
+            elif url.path == "/api/bpm-fixes":
+                # tempos corrected here, for the Mac's analyse-music to write into the songs' BPM tags
+                body = "".join(f"{path}\t{bpm}\n" for path, bpm in brain.bpm_fixes())
+                self._send("# path in the music folder<TAB>BPM\n" + body, "text/plain; charset=utf-8")
             elif url.path == "/api/log":
                 after = int((parse_qs(url.query).get("after") or ["0"])[0] or 0)
                 self._send(json.dumps(LOG.since(after)), "application/json")
@@ -77,6 +81,14 @@ def serve(brain, port: int):
 
         def do_POST(self):
             url = urlparse(self.path)
+            if url.path == "/api/bpm":
+                try:
+                    n = int(self.headers.get("Content-Length") or 0)
+                    factor = float(json.loads(self.rfile.read(min(n, 200)) or b"{}").get("factor") or 0)
+                    reply, code = brain.fix_bpm(factor), 200
+                except ValueError as e:
+                    reply, code = {"ok": False, "message": str(e)}, 400
+                return self._send(json.dumps(reply), "application/json", code)
             if url.path == "/api/keys":
                 try:
                     n = int(self.headers.get("Content-Length") or 0)
@@ -155,6 +167,10 @@ PAGE = r"""<!DOCTYPE html>
   .pane[hidden] { display: none; }
   .small { font-size: 12px; }
   .bpm { color: var(--muted); font-weight: 400; font-size: .82em; white-space: nowrap; }
+  .bpmfix { margin-top: 6px; font-size: 12px; color: var(--muted); display: flex; align-items: center; gap: 6px; }
+  .bpmfix[hidden] { display: none; }
+  .bpmfix button { padding: 2px 10px; font-size: 13px; }
+  .tog .rng { color: var(--muted); font-size: 11px; margin-left: 2px; }
   .keys input[type=text] { background: var(--panel2); border: 1px solid var(--line); color: var(--text);
     border-radius: 8px; padding: 5px 9px; font: inherit; }
   #keyAddr { width: 230px; margin: 4px 4px 6px 0; }
@@ -255,6 +271,10 @@ PAGE = r"""<!DOCTYPE html>
         <div class="label">Now playing</div>
         <div class="now-title" id="nowTitle">—</div>
         <div class="now-artist" id="nowArtist"></div>
+        <div class="bpmfix" id="bpmFix" hidden>Tempo wrong?
+          <button type="button" class="ghost" data-f="0.5" title="Halve the tempo">&frac12;</button>
+          <button type="button" class="ghost" data-f="2" title="Double the tempo">&times;2</button>
+          <span id="bpmMsg"></span></div>
         <div class="prog" id="prog" hidden>
           <div class="bar"><i id="progBar"></i></div>
           <div class="progt"><span id="progEl"></span><span id="progLeft"></span></div>
@@ -400,7 +420,7 @@ function drawMix() {
   const known = (mix.tempos || []).filter(t => t.key !== "unknown").reduce((n, t) => n + t.count, 0);
   $("tempos").innerHTML = known ? (mix.tempos || []).map(t =>
     `<label class="tog ${chosenTempos.has(t.key) ? "on" : ""}"><input type="checkbox" data-t="${esc(t.key)}" ${chosenTempos.has(t.key) ? "checked" : ""}>` +
-    `${esc(t.name)} <span class="n">${t.count.toLocaleString()}</span></label>`).join("") :
+    `${esc(t.name)}${t.range ? ` <span class="rng">(${esc(t.range)})</span>` : ""} <span class="n">${t.count.toLocaleString()}</span></label>`).join("") :
     `<span class="muted">Tempos not known yet - run Analyse new music on a Mac (see the README)</span>`;
   $("tempoSummary").textContent = chosenTempos.size ? `(${chosenTempos.size} chosen)` : "(all)";
   drawList("genres", mix.genres, chosenGenres, notGenres, $("genreFind").value, "genreSummary", "allGenres", "");
@@ -502,6 +522,18 @@ $("resetMix").onclick = () => {
 };
 loadMix();
 
+// correcting the tempo of the song on air (read at double or half its real speed)
+$("bpmFix").addEventListener("click", async e => {
+  const b = e.target.closest("button[data-f]");
+  if (!b) return;
+  const r = await fetch("/api/bpm", {method: "POST", headers: {"Content-Type": "application/json"},
+                                    body: JSON.stringify({factor: parseFloat(b.dataset.f)})});
+  const d = await r.json();
+  $("bpmMsg").textContent = d.ok === false ? d.message : `${d.was} \u2192 ${d.bpm} BPM (the Mac writes it into the tag next time)`;
+  setTimeout(() => { $("bpmMsg").textContent = ""; }, 8000);
+  refresh();
+});
+
 // a song's tempo, in brackets after its name
 const bpm = b => b ? ` <span class="bpm">(${b} BPM)</span>` : "";
 
@@ -579,6 +611,7 @@ async function refresh() {
     st.className = "badge " + (s.state === "ON AIR" ? "onair" : s.state === "STANDBY" ? "standby" : "off");
     const now = s.now || {};
     $("nowTitle").innerHTML = esc(now.title || "—") + bpm(now.bpm) + chip(now.chart);
+    $("bpmFix").hidden = !now.bpm;
     $("nowArtist").textContent = now.kind === "standby" ? "Standby track" : (now.artist || "");
     $("nowDj").hidden = !now.dj || now.dj === "(standby message)";
     $("nowDj").textContent = now.dj ? "“" + now.dj + "”" : "";

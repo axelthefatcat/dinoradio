@@ -533,17 +533,51 @@ def add_tags(full, bpm, gain_db, peak):
     f.save()
 
 
+def radio_fixes():
+    """Tempos corrected with the double / halve buttons on the radio's status page: {song: bpm}.
+    The radio's address is read from radio-address.txt next to this script (e.g. 192.168.1.222:8080),
+    or found as dinoradio.local."""
+    import urllib.request
+    folder = os.environ.get("SCRIPTS_DIR") or LIB
+    addrs = []
+    try:
+        addrs.append(open(os.path.join(folder, "radio-address.txt")).read().strip())
+    except OSError:
+        pass
+    addrs.append("dinoradio.local:8080")
+    for a in addrs:
+        if not a:
+            continue
+        url = (a if a.startswith("http") else "http://" + a).rstrip("/") + "/api/bpm-fixes"
+        try:
+            text = urllib.request.urlopen(url, timeout=6).read().decode("utf-8", "replace")
+        except Exception:
+            continue
+        fixes = {}
+        for line in text.splitlines():
+            p = line.split("\t")
+            if len(p) == 2 and not p[0].startswith("#") and p[1].strip().isdigit():
+                fixes[nfc(p[0])] = float(p[1])
+        print(f"Tempo corrections from the radio: {len(fixes)}", flush=True)
+        return fixes
+    print("(Couldn't reach the radio for tempo corrections made on its status page - put its address, e.g.\n"
+          " 192.168.1.222:8080, in radio-address.txt next to this script)", flush=True)
+    return {}
+
+
 def write_tags():
     """Writes the tempo (BPM) and volume (ReplayGain track gain and peak) into the songs, replacing any
     already there. Only from DeepRhythm's tempos and measurements with a peak; songs whose tags already
     match are left alone; asks first."""
     files = {k: os.path.join(LIB, f"dinoradio-{k}.tsv") for k in ("levels", "tempo", "vocals")}
     lines = {k: last_lines(p) for k, p in files.items()}
+    fixes = radio_fixes()
     print("Looking through the music folder...", flush=True)
     candidates = []
     for rel, full, size in songs_in(LIB):
         lv, tp = lines["levels"].get(rel), lines["tempo"].get(rel)
         bpm = float(tp[1]) if tp and len(tp) > 3 and tp[3] == "dr" and tp[1] and tp[2] == size else None
+        bpm = fixes.get(rel, bpm)                             # a correction made on the radio wins
         gain = peak = None
         if lv and len(lv) > 8 and lv[7] == METHOD and lv[8] and lv[1] and lv[6] == size:
             gain, peak = round(REF_LUFS - float(lv[1]), 2), float(lv[8])
@@ -560,7 +594,9 @@ def write_tags():
         checked = list(ahead(pool, check, candidates, 16))
 
     # copies of the same song should agree on the tempo (see tempo_check)
-    fixes, report = tempo_check([(c[0], n[0], n[1], n[2], c[3]) for c, _t, n in checked if c[3]])
+    radio = fixes
+    fixes, report = tempo_check([(c[0], n[0], n[1], n[2], c[3]) for c, _t, n in checked
+                                 if c[3] and c[0] not in radio])
     if fixes:
         review = os.path.join(os.environ.get("SCRIPTS_DIR") or LIB, time.strftime("tempo-check-%Y-%m-%d-%H%M%S.txt"))
         with open(review, "w", encoding="utf-8") as r:
@@ -602,7 +638,13 @@ def write_tags():
         for (rel, full, size, bpm, gain, peak), (ok, old_bpm, old_gain), _name in checked:
             if not ok:
                 continue
-            if bpm and old_bpm and rel in written and old_bpm.split(".")[0] != written[rel]:
+            if rel in radio and lines["tempo"].get(rel) and lines["tempo"][rel][1] != f"{radio[rel]:.1f}":
+                fixed = list(lines["tempo"][rel])             # the radio's tempo file gets the correction too
+                fixed[1] = f"{radio[rel]:.1f}"
+                lines["tempo"][rel] = fixed
+                with opened(files["tempo"], "") as tout:
+                    tout.write("\t".join(fixed) + "\n")
+            if bpm and old_bpm and rel in written and old_bpm.split(".")[0] != written[rel] and rel not in radio:
                 kept.append((rel, old_bpm, bpm))             # corrected by hand since: leave it
                 bpm = None
             if bpm and old_bpm == str(int(round(bpm))):

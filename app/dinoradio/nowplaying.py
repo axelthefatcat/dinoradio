@@ -4,6 +4,9 @@
                               with estimated times, and the last few played
     GET /art/<id>/cover       the album cover embedded in a song's file (or cover.jpg / folder.jpg beside it)
     GET /art/<id>/artist      the artist picture embedded in the file (404 if it hasn't one)
+    GET /tv                   a full-screen page for a TV's web browser (Fire TV: Silk) that plays the radio and
+                              shows all of the above. At home it plays the stream straight from the Pi; from
+                              outside it needs a listening key: /tv?key=<key>. Optional: &lag=<seconds>
 
 Nothing here changes the radio, and pictures are only served for songs it has just played, is playing or
 is about to play - so it's safe to put this port on the internet behind a reverse proxy, unlike the
@@ -11,13 +14,14 @@ status page. Picture links are relative to this service's own address.
 """
 import collections
 import hashlib
+import ipaddress
 import json
 import logging
 import os
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 try:
     import mutagen
@@ -168,6 +172,40 @@ def now_playing(brain, art):
     return out
 
 
+TV_PAGE = os.path.join(os.path.dirname(__file__), "tv.html")
+
+
+def _private(host):
+    try:
+        return ipaddress.ip_address(host).is_private
+    except ValueError:
+        return False
+
+
+def tv_page(brain, handler, query):
+    """The TV page, with the right stream for whoever asked: straight from the Pi at home, or through the
+    listening-key gate from outside (only with a key that's switched on)."""
+    host = (handler.headers.get("Host") or "").rsplit(":", 1)[0].strip("[]")
+    at_home = (_private(handler.client_address[0]) and not handler.headers.get("X-Forwarded-For")
+               and (_private(host) or host.endswith(".local") or "." not in host))
+    stream = None
+    key = (query.get("key") or [""])[0].strip().lower()
+    if at_home:
+        stream = f"http://{host}:{brain.s.icecast_port}/{brain.s.stream_mount}"
+    elif key and getattr(brain, "gate", None) and brain.gate.keys.check(key):
+        base = brain.gate.keys.address or f"http://{host}:{brain.s.gate_port}"
+        stream = f"{base}/listen/{key}"
+    try:
+        lag = max(0.0, min(30.0, float((query.get("lag") or ["6"])[0])))
+    except ValueError:
+        lag = 6.0
+    with open(TV_PAGE, encoding="utf-8") as f:
+        page = f.read()
+    import html as _html
+    return (page.replace("@@STATION@@", _html.escape(brain.s.name))
+                .replace("@@STREAM@@", json.dumps(stream)).replace("@@LAG@@", str(lag)))
+
+
 def serve(brain, port: int):
     art = Art()
 
@@ -193,8 +231,11 @@ def serve(brain, port: int):
             self.do_GET()
 
         def do_GET(self):
-            parts = [p for p in urlparse(self.path).path.split("/") if p]
+            url = urlparse(self.path)
+            parts = [p for p in url.path.split("/") if p]
             try:
+                if parts in (["tv"], ["tv.html"]):
+                    return self._send(tv_page(brain, self, parse_qs(url.query)), "text/html; charset=utf-8")
                 if parts in (["nowplaying.json"], ["nowplaying"]):
                     return self._send(json.dumps(now_playing(brain, art)), "application/json")
                 if len(parts) == 3 and parts[0] == "art" and parts[2] in ("cover", "artist"):

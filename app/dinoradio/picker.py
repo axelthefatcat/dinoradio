@@ -68,13 +68,36 @@ def style_keys(raw) -> tuple:
     return tuple(out)
 
 
-# Tempo groups for the Mix panel, by beats per minute
-TEMPOS = (("chilled", "Chilled", 0, 95), ("mid", "Mid-tempo", 95, 125), ("upbeat", "Upbeat", 125, 999))
+# Tempo groups for the Mix panel, slowest to fastest, by beats per minute: (key, name, from, up to)
+TEMPOS = (("chilled", "Chilled", 0, 80), ("relaxed", "Relaxed", 80, 100), ("mid", "Mid-tempo", 100, 115),
+          ("lively", "Lively", 115, 128), ("upbeat", "Upbeat", 128, 999))
+TEMPO_ORDER = {k: i for i, (k, *_) in enumerate(TEMPOS)}
+
+
+def tempo_range(lo, hi):
+    """'under 80', '80-99' or '128 and over' (BPM)."""
+    if lo <= 0:
+        return f"under {hi}"
+    if hi >= 999:
+        return f"{lo} and over"
+    return f"{lo}\u2013{hi - 1}"
+
+
+def pace_jump(was, now):
+    """+1 for a big step up in pace (three groups or more), -1 for a big step down, else 0."""
+    if was not in TEMPO_ORDER or now not in TEMPO_ORDER:
+        return 0
+    d = TEMPO_ORDER[now] - TEMPO_ORDER[was]
+    return 1 if d >= 3 else -1 if d <= -3 else 0
 
 
 def bpm_of(row):
-    """A song's tempo: from its BPM tag if it has one, else as measured on the Mac. None if not known."""
+    """A song's tempo: corrected on the status page, else from its BPM tag, else as measured on the Mac.
+    None if not known."""
     try:
+        f = row["fix_bpm"] if "fix_bpm" in row.keys() else None
+        if f and f > 0:
+            return float(f)
         t = row["tag_bpm"]
         if t and t > 0:
             return float(t)
@@ -85,7 +108,7 @@ def bpm_of(row):
 
 
 def tempo_of(row):
-    """'chilled', 'mid' or 'upbeat' - or 'unknown'."""
+    """The tempo group's key (see TEMPOS), or 'unknown'."""
     b = bpm_of(row)
     if b is None:
         return "unknown"
@@ -174,7 +197,7 @@ class Picker:
             return cache[2]
         rows = connect().execute(
             """SELECT t.id, t.path, t.artist, t.title, t.album, t.genre, t.styles, t.duration, t.chart_key, t.gain,
-                      t.lead_s, t.mix_s, t.end_s, t.fade, t.vocal_s, t.year AS tag_year, t.tag_bpm, t.mac_bpm,
+                      t.lead_s, t.mix_s, t.end_s, t.fade, t.vocal_s, t.year AS tag_year, t.tag_bpm, t.mac_bpm, t.fix_bpm,
                       c.country, c.position, c.year
                FROM tracks t LEFT JOIN charts c ON c.key = t.chart_key""").fetchall()
         christmas_ok = self._christmas_allowed()
@@ -329,7 +352,8 @@ class Picker:
         styles.sort(key=lambda g: (-g["count"], g["name"].lower()))
         decade_list = [{"key": d, "name": (f"{d[2:]}s" if d < "2000" else f"{d}s") if d != "unknown" else "Year unknown",
                         "count": n} for d, n in sorted(decades.items(), key=lambda kv: (kv[0] == "unknown", kv[0]))]
-        tempo_list = [{"key": k, "name": n, "count": tempos[k]} for k, n, *_ in TEMPOS]
+        tempo_list = [{"key": k, "name": n, "range": tempo_range(lo, hi), "count": tempos[k]}
+                      for k, n, lo, hi in TEMPOS]
         if tempos["unknown"]:
             tempo_list.append({"key": "unknown", "name": "Tempo unknown", "count": tempos["unknown"]})
         return {"genres": genres, "styles": styles, "groups": groups, "styles_unread": unread, "decades": decade_list,

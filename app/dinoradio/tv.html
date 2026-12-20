@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>@@STATION@@</title>
+<style>
+  :root { --text:#f3f4fb; --muted:#a3a8c7; --dim:#6b7199; --pink:#ff4fa3; --violet:#8a5cf6; --bg:#07080f; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); overflow: hidden;
+    font-family: -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+  #bg { position: fixed; inset: -6vh; background: center/cover no-repeat; filter: blur(60px) brightness(.38) saturate(1.3);
+    transform: scale(1.1); transition: background-image 1.2s; }
+  #shade { position: fixed; inset: 0; background: linear-gradient(180deg, rgba(7,8,15,.25), rgba(7,8,15,.85)); }
+  main { position: relative; height: 100%; display: grid; grid-template-rows: auto 1fr auto; padding: 4vh 5vw; gap: 3vh; }
+  header { display: flex; align-items: center; gap: 1.6vw; font-size: 2.2vh; color: var(--muted); }
+  header b { color: var(--text); font-size: 3vh; letter-spacing: .02em;
+    background: linear-gradient(90deg, #6fd3ff, var(--violet), var(--pink)); -webkit-background-clip: text; background-clip: text; color: transparent; }
+  .live { border: 1px solid #36e2a0; color: #36e2a0; border-radius: 99px; padding: .2vh 1vw; font-size: 1.7vh; letter-spacing: .15em; font-weight: 700; }
+  #clock { margin-left: auto; font-variant-numeric: tabular-nums; }
+  .now { display: grid; grid-template-columns: auto 1fr; gap: 4vw; align-items: center; min-height: 0; }
+  .art { position: relative; height: 46vh; aspect-ratio: 1; border-radius: 2vh; overflow: hidden;
+    box-shadow: 0 3vh 8vh rgba(0,0,0,.6); background: #151829; }
+  .art img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; transition: opacity 1.5s; }
+  .art .ph { position: absolute; inset: 0; display: grid; place-items: center; font-size: 14vh; color: #2a2f4d; }
+  .info { min-width: 0; }
+  .label { font-size: 1.8vh; letter-spacing: .25em; color: var(--pink); text-transform: uppercase; font-weight: 700; }
+  #title { font-size: 7vh; font-weight: 800; line-height: 1.05; margin: 1.2vh 0 .8vh;
+    display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  #artist { font-size: 4.2vh; color: var(--text); opacity: .9; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #meta { font-size: 2.4vh; color: var(--muted); margin-top: 1.2vh; display: flex; gap: 1.2vw; flex-wrap: wrap; align-items: center; }
+  .chip { border: 1px solid #f5b94f66; color: #f5b94f; background: #f5b94f14; border-radius: .8vh; padding: .2vh .7vw; font-weight: 700; }
+  .prog { margin-top: 3vh; max-width: 60vw; }
+  .bar { height: .9vh; background: #ffffff1c; border-radius: 99px; overflow: hidden; }
+  .bar i { display: block; height: 100%; width: 0; background: linear-gradient(90deg, #6fd3ff, var(--violet), var(--pink)); }
+  .times { display: flex; justify-content: space-between; font-size: 2vh; color: var(--muted); margin-top: .8vh; font-variant-numeric: tabular-nums; }
+  #dj { margin-top: 2.6vh; font-size: 2.4vh; font-style: italic; color: #d9dcf2; border-left: .4vh solid var(--violet);
+    padding-left: 1.2vw; max-width: 62vw; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  #presenter { font-size: 2vh; color: var(--muted); margin-top: 1.6vh; }
+  .lists { display: grid; grid-template-columns: 1fr 1fr; gap: 4vw; }
+  .list h3 { margin: 0 0 1vh; font-size: 1.8vh; letter-spacing: .25em; color: var(--muted); text-transform: uppercase; font-weight: 700; }
+  .row { display: grid; grid-template-columns: 5vh 1fr; gap: 1vw; align-items: center; padding: .7vh 0; }
+  .row img, .row .sq { width: 5vh; height: 5vh; border-radius: .6vh; object-fit: cover; background: #1b1f35; }
+  .row .t { font-size: 2.2vh; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .row .s { font-size: 1.8vh; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #start { position: fixed; inset: 0; display: grid; place-items: center; background: rgba(7,8,15,.88); z-index: 5; }
+  #start button { font: inherit; font-size: 4vh; font-weight: 700; color: #fff; border: 0; border-radius: 99px; padding: 2.2vh 4vw;
+    background: linear-gradient(90deg, var(--violet), var(--pink)); box-shadow: 0 0 0 .6vh #ffffff33; cursor: pointer; }
+  #start button:focus { outline: none; box-shadow: 0 0 0 .8vh #fff; }
+  #start p { text-align: center; color: var(--muted); font-size: 2.2vh; margin-top: 3vh; }
+  #status { position: fixed; right: 2vw; bottom: 2vh; font-size: 1.8vh; color: var(--muted); }
+  #nokey { display: none; position: fixed; inset: 0; place-items: center; text-align: center; font-size: 3vh; color: var(--muted); background: var(--bg); z-index: 6; padding: 10vw; }
+</style></head>
+<body>
+<div id="bg"></div><div id="shade"></div>
+<main>
+  <header><b>@@STATION@@</b><span class="live" id="live">ON AIR</span><span id="clock"></span></header>
+  <section class="now">
+    <div class="art"><div class="ph">&#9835;</div><img id="cover" alt=""><img id="artistImg" alt="" style="opacity:0"></div>
+    <div class="info">
+      <div class="label">Now playing</div>
+      <div id="title">&nbsp;</div>
+      <div id="artist"></div>
+      <div id="meta"></div>
+      <div class="prog"><div class="bar"><i id="barFill"></i></div>
+        <div class="times"><span id="el"></span><span id="left"></span></div></div>
+      <div id="dj" hidden></div>
+      <div id="presenter"></div>
+    </div>
+  </section>
+  <section class="lists">
+    <div class="list"><h3>Coming up</h3><div id="next"></div></div>
+    <div class="list"><h3>Just played</h3><div id="played"></div></div>
+  </section>
+</main>
+<div id="start"><div><button id="go" autofocus>&#9654;&nbsp; Press OK to listen</button>
+  <p>The pictures and times keep updating either way.</p></div></div>
+<div id="nokey">This page needs a listening key in its link:<br><b>…/tv?key=your-key</b><br><br>Make one on the radio's status page, Station tab.</div>
+<div id="status"></div>
+<audio id="audio" preload="none"></audio>
+<script>
+const STREAM = @@STREAM@@;          // the stream for this page (null = no valid key)
+const LAG = @@LAG@@;                // seconds the sound runs behind the Pi (buffering)
+const $ = id => document.getElementById(id);
+const esc = s => String(s == null ? "" : s).replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
+const mmss = t => { t = Math.max(0, Math.round(t)); return Math.floor(t / 60) + ":" + String(t % 60).padStart(2, "0"); };
+const hhmm = ts => new Date(ts * 1000).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"});
+let skew = 0, shown = null, pending = null, listening = false;
+
+if (!STREAM) { $("nokey").style.display = "grid"; $("start").style.display = "none"; }
+
+// ---- the sound: started by one press (browsers need that), reconnects by itself
+const audio = $("audio");
+function connect() {
+  if (!STREAM) return;
+  audio.src = STREAM + (STREAM.includes("?") ? "&" : "?") + "t=" + Date.now();
+  audio.play().catch(() => {});
+}
+$("go").onclick = () => { listening = true; $("start").style.display = "none"; connect(); };
+document.addEventListener("keydown", e => {
+  if (!listening && (e.key === "Enter" || e.key === " " || e.keyCode === 23)) $("go").click();
+});
+let retry = null;
+function again(why) {
+  if (!listening || retry) return;
+  $("status").textContent = "Reconnecting…";
+  retry = setTimeout(() => { retry = null; connect(); }, 3000);
+}
+audio.addEventListener("error", () => again("error"));
+audio.addEventListener("ended", () => again("ended"));
+audio.addEventListener("stalled", () => again("stalled"));
+audio.addEventListener("playing", () => { $("status").textContent = ""; });
+setInterval(() => { if (listening && audio.paused && !retry) again("paused"); }, 10000);
+
+// ---- what's on: polled every few seconds, shown in step with what you hear
+function show(d) {
+  const n = d.now;
+  shown = n;
+  $("title").textContent = n ? n.title : "—";
+  $("artist").textContent = n ? n.artist : "";
+  const meta = [];
+  if (n && n.album) meta.push(esc(n.album) + (n.year ? " (" + esc(n.year) + ")" : ""));
+  else if (n && n.year) meta.push(esc(n.year));
+  if (n && n.chart) meta.push('<span class="chip">' + esc(n.chart) + "</span>");
+  if (n && n.bpm) meta.push(esc(n.bpm) + " BPM");
+  $("meta").innerHTML = meta.join(" · ");
+  $("dj").hidden = !(n && n.dj);
+  $("dj").textContent = n && n.dj ? "“" + n.dj + "”" : "";
+  $("presenter").textContent = n && n.presenter ? "With " + n.presenter : "";
+  const cover = n && n.cover ? n.cover : "", art = n && n.artist_image ? n.artist_image : "";
+  $("cover").style.opacity = cover ? 1 : 0;
+  if (cover) $("cover").src = cover;
+  if (art) $("artistImg").src = art;
+  $("artistImg").dataset.has = art ? "1" : "";
+  $("artistImg").style.opacity = 0;
+  $("bg").style.backgroundImage = cover ? `url("${cover}")` : "none";
+  lists(d);
+}
+function lists(d) {
+  const row = (c, sub) => `<div class="row">${c.cover ? `<img src="${esc(c.cover)}" alt="">` : '<div class="sq"></div>'}` +
+    `<div><div class="t">${esc(c.title)}${c.bpm ? ` <span class="s">(${esc(c.bpm)} BPM)</span>` : ""}</div>` +
+    `<div class="s">${esc(c.artist)} · ${sub}</div></div></div>`;
+  $("next").innerHTML = (d.next || []).slice(0, 4).map(c => row(c, c.eta ? hhmm(c.eta + LAG) : "")).join("") || '<div class="s">…</div>';
+  // songs that started since the one on screen aren't "played" yet for someone hearing it LAG seconds behind
+  const played = (d.played || []).filter(p => !shown || !p.started_at || p.started_at < shown.started_at);
+  $("played").innerHTML = played.slice(0, 4).map(c => row(c, c.started_at ? hhmm(c.started_at + LAG) : "")).join("");
+}
+async function poll() {
+  try {
+    const r = await fetch("nowplaying.json?t=" + Date.now(), {cache: "no-store"});
+    const d = await r.json();
+    skew = d.server_time - Date.now() / 1000;
+    $("live").textContent = d.state || "ON AIR";
+    const n = d.now;
+    if (!shown || !n || shown.id !== n.id || shown.started_at !== n.started_at) {
+      // a new song: show it once it's reached the listener (LAG seconds after it started on the Pi)
+      const due = n ? (n.started_at + LAG) - (Date.now() / 1000 + skew) : 0;
+      if (due > 0 && shown) { pending = d; setTimeout(() => { if (pending === d) show(d); }, due * 1000); }
+      else show(d);
+    } else {
+      shown = n;                    // the same song: keep its details fresh (DJ words, tempo)
+      if (!pending || pending.now.id === n.id) lists(d);
+    }
+  } catch (e) { /* keep showing what we had; try again shortly */ }
+}
+function tick() {
+  const now = Date.now() / 1000 + skew - LAG;
+  $("clock").textContent = new Date().toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"});
+  if (shown && shown.length) {
+    const el = Math.min(shown.length, Math.max(0, now - shown.started_at));
+    $("barFill").style.width = (100 * el / shown.length) + "%";
+    $("el").textContent = mmss(el); $("left").textContent = "-" + mmss(shown.length - el);
+    // the artist picture takes over from the cover half-way through, if there is one
+    const a = $("artistImg");
+    a.style.opacity = a.dataset.has && el > shown.length / 2 ? 1 : 0;
+  } else { $("barFill").style.width = "0"; $("el").textContent = $("left").textContent = ""; }
+}
+poll(); setInterval(poll, 4000); setInterval(tick, 500); tick();
+</script>
+</body></html>

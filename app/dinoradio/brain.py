@@ -23,7 +23,7 @@ from .db import connect
 from .dj import DJ
 from .engine import Engine
 from .library import Library
-from .picker import GROUPS as PICKER_GROUPS, Picker, _CHRISTMAS, bpm_of, tempo_of
+from .picker import GROUPS as PICKER_GROUPS, TEMPOS, Picker, _CHRISTMAS, bpm_of, pace_jump, tempo_of
 from .weather import Weather
 
 log = logging.getLogger("brain")
@@ -237,8 +237,9 @@ class Brain:
             groups += " from the " + ", ".join(("year unknown" if d == "unknown" else
                                                  (f"{d[2:]}s" if d < "2000" else f"{d}s")) for d in lv["decades"])
         if lv.get("tempos"):
-            groups += ", " + " + ".join({"chilled": "chilled", "mid": "mid-tempo", "upbeat": "upbeat",
-                                         "unknown": "tempo unknown"}[t] for t in lv["tempos"])
+            names = {k: n.lower() for k, n, *_ in TEMPOS}
+            names["unknown"] = "tempo unknown"
+            groups += ", " + " + ".join(names.get(t, t) for t in lv["tempos"])
         genres = "all genres" if not lv["genres"] else ", ".join(lv["genres"])
         styles = (", styles: " + ", ".join(lv["styles"])) if lv.get("styles") else ""
         nots = (lv.get("not_genres") or []) + (lv.get("not_styles") or [])
@@ -276,8 +277,8 @@ class Brain:
                     e["back"] = self.dj.back_announce(prev) if prev is not None else None
                     e["prev_id"] = prev["id"] if prev is not None else None
                 # "let's slow things down" only if it still does
-                if e.get("pace") and {tempo_of(prev) if prev is not None else "unknown",
-                                      tempo_of(e["row"])} != {"chilled", "upbeat"}:
+                if e.get("pace") and not pace_jump(tempo_of(prev) if prev is not None else "unknown",
+                                                    tempo_of(e["row"])):
                     e["pace"] = None
                 prev = e["row"]
             self._plan_songs_locked()
@@ -377,11 +378,10 @@ class Brain:
                     entry["prev_id"] = prev["id"]
                 if entry["talk"] and random.random() * 100 < self.s.station_ident_chance:
                     entry["ident"] = random.randrange(100)       # which ident: chosen once the presenter is known
-                # a big change of pace (chilled <-> upbeat): sometimes the DJ says so
-                was, now = tempo_of(prev) if prev is not None else "unknown", tempo_of(row)
-                if entry["talk"] and {was, now} == {"chilled", "upbeat"} \
-                        and random.random() * 100 < self.s.pace_line_chance:
-                    entry["pace"] = random.choice(self.dj.pace_lines(faster=now == "upbeat"))
+                # a big change of pace (three tempo groups or more): sometimes the DJ says so
+                jump = pace_jump(tempo_of(prev) if prev is not None else "unknown", tempo_of(row))
+                if entry["talk"] and jump and random.random() * 100 < self.s.pace_line_chance:
+                    entry["pace"] = random.choice(self.dj.pace_lines(faster=jump > 0))
             self.plan.append(entry)
         if not self.dj.available:
             return
@@ -879,6 +879,32 @@ class Brain:
         if self._chart(i.row):
             d["chart"] = self._chart(i.row)
         return d
+
+    def fix_bpm(self, factor):
+        """Doubles or halves the tempo of the song on air (to the nearest whole number), for a song read at
+        the wrong speed. Used at once; the Mac writes it into the song's BPM tag next time it writes tags."""
+        n = self.now
+        if n is None or n.row is None or factor not in (2, 0.5):
+            raise ValueError("There's no song on air to correct")
+        old = bpm_of(n.row)
+        if not old:
+            raise ValueError("This song's tempo isn't known yet")
+        new = int(round(old * factor))
+        if not 40 <= new <= 250:
+            raise ValueError(f"{new} BPM isn't a likely tempo")
+        connect().execute("UPDATE tracks SET fix_bpm = ? WHERE id = ?", (new, n.row["id"]))
+        n.row = dict(n.row)
+        n.row["fix_bpm"] = new
+        self.picker.invalidate()
+        log.info("tempo corrected: %s - %s, %s -> %d BPM", n.artist, n.title, f"{old:.0f}", new)
+        return {"ok": True, "bpm": new, "was": int(round(old))}
+
+    def bpm_fixes(self):
+        """Tempos corrected on the status page, for the Mac to write into the tags: [(path in the music
+        folder, bpm)]."""
+        root = self.lib.root.rstrip("/") + "/"
+        rows = connect().execute("SELECT path, fix_bpm FROM tracks WHERE fix_bpm > 0").fetchall()
+        return [(r["path"][len(root):], int(r["fix_bpm"])) for r in rows if r["path"].startswith(root)]
 
     @staticmethod
     def _bpm(row):

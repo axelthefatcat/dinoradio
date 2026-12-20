@@ -68,6 +68,10 @@ def connect() -> sqlite3.Connection:
             con.execute("ALTER TABLE tracks ADD COLUMN tag_bpm REAL")
         if "mac_bpm" not in cols:
             con.execute("ALTER TABLE tracks ADD COLUMN mac_bpm REAL")
+        # corrected by hand on the status page (double / halve) - wins over everything; the Mac writes it into
+        # the song's BPM tag next time its "write tags" option runs
+        if "fix_bpm" not in cols:
+            con.execute("ALTER TABLE tracks ADD COLUMN fix_bpm REAL")
         if con.execute("PRAGMA user_version").fetchone()[0] < 1:
             # Surround and hi-res files used to be measured on all their channels, so they came out far too
             # loud and played far too quietly - measure them again (and any reading that hit the limit)
