@@ -10,14 +10,14 @@
   #bg { position: fixed; inset: -6vh; background: center/cover no-repeat; filter: blur(60px) brightness(.38) saturate(1.3);
     transform: scale(1.1); transition: background-image 1.2s; }
   #shade { position: fixed; inset: 0; background: linear-gradient(180deg, rgba(7,8,15,.25), rgba(7,8,15,.85)); }
-  main { position: relative; height: 100%; display: grid; grid-template-rows: auto 1fr auto; padding: 4vh 5vw; gap: 3vh; }
+  main { position: relative; height: 100%; display: grid; grid-template-rows: auto minmax(0, 1fr) auto; padding: 4vh 5vw; gap: 3.5vh; }
   header { display: flex; align-items: center; gap: 1.6vw; font-size: 2.2vh; color: var(--muted); }
   header b { color: var(--text); font-size: 3vh; letter-spacing: .02em;
     background: linear-gradient(90deg, #6fd3ff, var(--violet), var(--pink)); -webkit-background-clip: text; background-clip: text; color: transparent; }
   .live { border: 1px solid #36e2a0; color: #36e2a0; border-radius: 99px; padding: .2vh 1vw; font-size: 1.7vh; letter-spacing: .15em; font-weight: 700; }
   #clock { margin-left: auto; font-variant-numeric: tabular-nums; }
-  .now { display: grid; grid-template-columns: auto 1fr; gap: 4vw; align-items: center; min-height: 0; }
-  .art { position: relative; height: 46vh; aspect-ratio: 1; border-radius: 2vh; overflow: hidden;
+  .now { display: grid; grid-template-columns: auto 1fr; gap: 4vw; align-items: center; min-height: 0; overflow: hidden; }
+  .art { position: relative; height: 36vh; max-height: 100%; aspect-ratio: 1; border-radius: 2vh; overflow: hidden;
     box-shadow: 0 3vh 8vh rgba(0,0,0,.6); background: #151829; }
   .art img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; transition: opacity 1.5s; }
   .art .ph { position: absolute; inset: 0; display: grid; place-items: center; font-size: 14vh; color: #2a2f4d; }
@@ -127,11 +127,12 @@ function show(d) {
   $("presenter").textContent = n && n.presenter ? "With " + n.presenter : "";
   const cover = n && n.cover ? n.cover : "", art = n && n.artist_image ? n.artist_image : "";
   $("cover").style.opacity = cover ? 1 : 0;
-  if (cover) $("cover").src = cover;
-  if (art) $("artistImg").src = art;
+  if (cover && $("cover").getAttribute("src") !== cover) $("cover").src = cover;
+  if (art && $("artistImg").getAttribute("src") !== art) $("artistImg").src = art;
   $("artistImg").dataset.has = art ? "1" : "";
   $("artistImg").style.opacity = 0;
-  $("bg").style.backgroundImage = cover ? `url("${cover}")` : "none";
+  const bg = cover ? `url("${cover}")` : "none";
+  if ($("bg").style.backgroundImage !== bg) $("bg").style.backgroundImage = bg;
   lists(d);
 }
 function lists(d) {
@@ -150,13 +151,14 @@ async function poll() {
     skew = d.server_time - Date.now() / 1000;
     $("live").textContent = d.state || "ON AIR";
     const n = d.now;
-    if (!shown || !n || shown.id !== n.id || shown.started_at !== n.started_at) {
+    const isNew = !shown || !n || shown.id !== n.id || Math.abs(shown.started_at - n.started_at) > 5;
+    if (isNew) {
       // a new song: show it once it's reached the listener (LAG seconds after it started on the Pi)
       const due = n ? (n.started_at + LAG) - (Date.now() / 1000 + skew) : 0;
       if (due > 0 && shown) { pending = d; setTimeout(() => { if (pending === d) show(d); }, due * 1000); }
       else show(d);
     } else {
-      shown = n;                    // the same song: keep its details fresh (DJ words, tempo)
+      shown = Object.assign({}, n, {started_at: shown.started_at});   // the same song: keep its details fresh
       if (!pending || pending.now.id === n.id) lists(d);
     }
   } catch (e) { /* keep showing what we had; try again shortly */ }
@@ -168,9 +170,9 @@ function tick() {
     const el = Math.min(shown.length, Math.max(0, now - shown.started_at));
     $("barFill").style.width = (100 * el / shown.length) + "%";
     $("el").textContent = mmss(el); $("left").textContent = "-" + mmss(shown.length - el);
-    // the artist picture takes over from the cover half-way through, if there is one
+    // the cover and the artist's picture (if there is one) take turns, 20 seconds each
     const a = $("artistImg");
-    a.style.opacity = a.dataset.has && el > shown.length / 2 ? 1 : 0;
+    a.style.opacity = a.dataset.has && Math.floor(el / 20) % 2 === 1 ? 1 : 0;
   } else { $("barFill").style.width = "0"; $("el").textContent = $("left").textContent = ""; }
 }
 poll(); setInterval(poll, 4000); setInterval(tick, 500); tick();
