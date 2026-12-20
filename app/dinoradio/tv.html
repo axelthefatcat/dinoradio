@@ -205,7 +205,8 @@ async function poll() {
     skew = d.server_time - Date.now() / 1000;
     $("live").textContent = d.state || "ON AIR";
     const n = d.now;
-    const isNew = !shown || !n || shown.id !== n.id || Math.abs(shown.started_at - n.started_at) > 5;
+    if (!n) { if (shown) lists(d); else $("title").textContent = "Just a moment…"; return; }   // between songs or restarting: keep what's on screen
+    const isNew = !shown || shown.id !== n.id || Math.abs(shown.started_at - n.started_at) > 5;
     if (isNew) {
       // a new song: show it once it's reached the listener (LAG seconds after it started on the Pi)
       const due = n ? (n.started_at + LAG) - (Date.now() / 1000 + skew) : 0;
