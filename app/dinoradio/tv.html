@@ -1,6 +1,8 @@
 <!DOCTYPE html>
 <html lang="en"><head>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#07080f"><meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"><meta name="apple-mobile-web-app-title" content="@@STATION@@">
 <title>@@STATION@@</title>
 <style>
   :root { --text:#f3f4fb; --muted:#a3a8c7; --dim:#6b7199; --pink:#ff4fa3; --violet:#8a5cf6; --bg:#07080f; }
@@ -39,6 +41,8 @@
   .list h3 { margin: 0 0 1vh; font-size: 1.8vh; letter-spacing: .25em; color: var(--muted); text-transform: uppercase; font-weight: 700; }
   .row { display: grid; grid-template-columns: 5vh 1fr; gap: 1vw; align-items: center; padding: .7vh 0; }
   .row img, .row .sq { width: 5vh; height: 5vh; border-radius: .6vh; object-fit: cover; background: #1b1f35; }
+  .row > div { min-width: 0; }
+  #start > div { text-align: center; }
   .row .t { font-size: 2.2vh; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .row .s { font-size: 1.8vh; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   #start { position: fixed; inset: 0; display: grid; place-items: center; background: rgba(7,8,15,.88); z-index: 5; }
@@ -47,6 +51,51 @@
   #start button:focus { outline: none; box-shadow: 0 0 0 .8vh #fff; }
   #start p { text-align: center; color: var(--muted); font-size: 2.2vh; margin-top: 3vh; }
   #status { position: fixed; right: 2vw; bottom: 2vh; font-size: 1.8vh; color: var(--muted); }
+  /* ---- phones and other upright screens: one column that scrolls, sized to the width ---- */
+  @media (max-aspect-ratio: 1/1) {
+    html, body { height: auto; min-height: 100%; overflow-x: hidden; overflow-y: auto; }
+    #bg { position: fixed; }
+    main { height: auto; min-height: 100svh; display: block;
+      padding: max(5vw, env(safe-area-inset-top)) max(5vw, env(safe-area-inset-right)) max(6vw, env(safe-area-inset-bottom)) max(5vw, env(safe-area-inset-left)); }
+    header { font-size: 3.6vw; gap: 3vw; }
+    header b { font-size: 5vw; white-space: nowrap; }
+    #clock { white-space: nowrap; }
+    .live { font-size: 2.8vw; padding: .3vw 2.4vw; }
+    .now { display: block; overflow: visible; margin-top: 6vw; }
+    .art { width: 100%; height: auto; max-height: none; border-radius: 4vw; box-shadow: 0 4vw 12vw rgba(0,0,0,.6); }
+    .art .ph { font-size: 30vw; }
+    .info { margin-top: 6vw; }
+    .label { font-size: 3vw; }
+    #title { font-size: 8.5vw; margin: 2vw 0 1.2vw; -webkit-line-clamp: 3; }
+    #artist { font-size: 5.4vw; white-space: normal; }
+    #meta { font-size: 3.6vw; margin-top: 2vw; gap: 2.4vw; }
+    .chip { border-radius: 1.4vw; padding: .3vw 1.6vw; }
+    .prog { margin-top: 5vw; max-width: none; }
+    .bar { height: 1.4vw; }
+    .times { font-size: 3.4vw; margin-top: 1.4vw; }
+    #dj { margin-top: 5vw; font-size: 3.9vw; padding-left: 3vw; border-left-width: 1vw; max-width: none; -webkit-line-clamp: 4; }
+    #presenter { font-size: 3.4vw; margin-top: 2.4vw; }
+    .lists { display: block; margin-top: 8vw; }
+    .list + .list { margin-top: 7vw; }
+    .list h3 { font-size: 3vw; margin-bottom: 2vw; }
+    .row { grid-template-columns: 11vw 1fr; gap: 3vw; padding: 1.4vw 0; }
+    .row img, .row .sq { width: 11vw; height: 11vw; border-radius: 1.6vw; }
+    .row .t { font-size: 4vw; }
+    .row .s { font-size: 3.3vw; }
+    #start button { font-size: 5.6vw; padding: 4vw 8vw; }
+    #start p { font-size: 3.6vw; padding: 0 8vw; }
+    #status { font-size: 3vw; right: 4vw; bottom: max(3vw, env(safe-area-inset-bottom)); }
+    #nokey { font-size: 4.5vw; }
+  }
+  /* ---- phones on their side: a short, wide screen ---- */
+  @media (min-aspect-ratio: 1/1) and (max-height: 520px) {
+    main { padding: 3vh max(4vw, env(safe-area-inset-right)) 3vh max(4vw, env(safe-area-inset-left)); gap: 3vh; }
+    .art { height: 52vh; }
+    #title { font-size: 9vh; }  #artist { font-size: 5.5vh; }  #meta { font-size: 3.4vh; }
+    .times, #presenter { font-size: 3vh; }  #dj { font-size: 3.4vh; -webkit-line-clamp: 1; }
+    .lists { display: none; }
+    header { font-size: 4vh; }  header b { font-size: 5vh; }  .live { font-size: 3vh; }  .label { font-size: 3vh; }
+  }
   #nokey { display: none; position: fixed; inset: 0; place-items: center; text-align: center; font-size: 3vh; color: var(--muted); background: var(--bg); z-index: 6; padding: 10vw; }
 </style></head>
 <body>
@@ -94,6 +143,11 @@ function connect() {
   audio.src = STREAM + (STREAM.includes("?") ? "&" : "?") + "t=" + Date.now();
   audio.play().catch(() => {});
 }
+// say "Tap" on phones and tablets, "Press OK" on TVs (Fire TV's Silk, Android TV and the like) and computers
+const isTV = /AFT|Silk.*(TV|Fire)|Android TV|SmartTV|SMART-TV|Tizen|Web0S|BRAVIA|CrKey/i.test(navigator.userAgent);
+const isTouch = !isTV && (matchMedia("(pointer: coarse)").matches || /iPhone|iPad|iPod|Android.*Mobile/i.test(navigator.userAgent));
+document.documentElement.classList.add(isTV ? "tv" : isTouch ? "touch" : "desk");
+if (!isTV) $("go").innerHTML = "&#9654;&nbsp; " + (isTouch ? "Tap" : "Click") + " to listen";
 $("go").onclick = () => { listening = true; $("start").style.display = "none"; connect(); };
 document.addEventListener("keydown", e => {
   if (!listening && (e.key === "Enter" || e.key === " " || e.keyCode === 23)) $("go").click();
