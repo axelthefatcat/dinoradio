@@ -48,8 +48,15 @@ def nfc(s):
     return unicodedata.normalize("NFC", s)
 
 
+_SONGS = {}
+
+
 def songs_in(lib):
-    out = []
+    """Every song in the folder: (relative path, full path, size). The folder is walked once per run
+    (it's slow over the network), with a running count."""
+    if lib in _SONGS:
+        return _SONGS[lib]
+    out, last = [], 0
     for folder, dirs, files in os.walk(lib):
         dirs[:] = [d for d in dirs if not d.startswith((".", "@", "#"))]
         for f in files:
@@ -59,6 +66,11 @@ def songs_in(lib):
                     out.append((nfc(os.path.relpath(full, lib)), full, str(os.path.getsize(full))))
                 except OSError:
                     pass
+                if time.time() - last > 0.5:
+                    last = time.time()
+                    live(f"  Looking through the music folder: {len(out):,} songs found so far")
+    say(f"  Found {len(out):,} songs in the music folder.")
+    _SONGS[lib] = out
     return out
 
 
@@ -94,12 +106,81 @@ def ahead(pool, fn, items, n):
         yield job.result()
 
 
+TTY = sys.stdout.isatty()
+STAGE = {"name": "", "n": 0, "of": 0}
+_live = {"on": False, "shown": 0.0, "tenth": -1}
+
+
+def title(text):
+    """The Terminal window's title - so the progress shows even when the window is behind others."""
+    if TTY:
+        sys.stdout.write(f"\033]0;{text}\007")
+
+
+def live(text):
+    """A line that's redrawn in place (on a terminal), for the running progress."""
+    if TTY:
+        cols = max(40, os.get_terminal_size().columns - 1) if TTY else 200
+        sys.stdout.write("\r\033[K" + text[:cols])
+        sys.stdout.flush()
+        _live["on"] = True
+
+
+def say(text=""):
+    """A line that stays - clearing the progress line first, so they don't run together."""
+    if _live["on"]:
+        sys.stdout.write("\r\033[K")
+        _live["on"] = False
+    print(text, flush=True)
+
+
+def stage(n, of, name, done=None, todo=None):
+    STAGE.update(name=name, n=n, of=of)
+    _live["tenth"] = -1
+    say(f"\n== Stage {n} of {of}: {name}")
+    if todo is not None:
+        say((f"   {done:,} songs already done, " if done is not None else "   ") + f"{todo:,} to do"
+            + ("" if todo else " - nothing to do here"))
+    title(f"Stage {n}/{of} {name}" + (f": 0 of {todo:,}" if todo else ""))
+
+
+def hm(seconds):
+    seconds = int(seconds)
+    if seconds < 60:
+        return f"{seconds}s"
+    h, m = divmod(seconds // 60, 60)
+    return f"{h}h {m:02d}m" if h else f"{m}m"
+
+
 def progress(count, total, started, label, what):
-    if count % 10 == 0 or count == total:
-        each = (time.time() - started) / count
-        name = os.path.splitext(os.path.basename(label))[0]
-        print(f"  {count} of {total} - {each:.1f}s each - {(total - count) * each / 3600:.1f} hours to go"
-              f"  ({name[:40]}: {what})", flush=True)
+    now = time.time()
+    took = now - started
+    each = took / count
+    left = (total - count) * each
+    pct = 100 * count / total
+    name = os.path.splitext(os.path.basename(label))[0]
+    eta = time.strftime("%H:%M", time.localtime(now + left))
+    if left > 20 * 3600:
+        eta = time.strftime("%a %H:%M", time.localtime(now + left))
+    st = f"Stage {STAGE['n']} of {STAGE['of']}" if STAGE["n"] else ""
+    tenth = int(pct // 10) if count < total else 10
+    if not TTY:                                   # e.g. written to a file: a line every 10 songs
+        if count % 10 == 0 or count == total:
+            print(f"  {st}: {count:,} of {total:,} ({pct:.0f}%) - {each:.1f}s each - about {hm(left)} to go, "
+                  f"done about {eta}  ({name[:40]}: {what})", flush=True)
+        return
+    if tenth > max(0, _live["tenth"]):       # a line that stays at every 10%, as a record
+        _live["tenth"] = tenth
+        say(f"   {tenth * 10:3d}%  {count:,} of {total:,} - {hm(took)} so far"
+            + (f", about {hm(left)} to go (done about {eta})" if count < total else " - finished this stage"))
+    if now - _live["shown"] >= 0.5 or count == total:
+        _live["shown"] = now
+        width = 20
+        fill = int(width * count / total)
+        bar = "█" * fill + "░" * (width - fill)
+        live(f"  {bar} {pct:5.1f}%  {count:,}/{total:,}  ~{hm(left)} left (done ~{eta})  {each:.1f}s each"
+             f"  | {name[:36]}: {what}")
+        title(f"{st} {STAGE['name']}: {pct:.0f}% ({count:,}/{total:,}) ~{hm(left)} left")
 
 
 # ------------------------------------------------------------------ 1. volume and shape
@@ -164,7 +245,7 @@ def levels(ff):
     songs = songs_in(LIB)
     # new or changed songs, and songs measured by an earlier version (without the peak)
     todo = [s for s in songs if done.get(s[0]) != s[2] or method.get(s[0]) != METHOD]
-    print(f"\n== 1. Volume and endings: {len(songs) - len(todo)} songs already done, {len(todo)} to do", flush=True)
+    stage(1, 3, "Volume and endings", len(songs) - len(todo), len(todo))
     if not todo:
         return
     out = opened(out_path, "# Dino's Radio: loudness and shape. path<TAB>LUFS<TAB>start<TAB>next in<TAB>end<TAB>fades<TAB>size<TAB>method<TAB>true peak")
@@ -177,7 +258,7 @@ def levels(ff):
             try:
                 got = job.result()
             except Exception as e:
-                print(f"  skipped {rel}: {e}")
+                say(f"  skipped {rel}: {e}")
                 continue
             if got is None:
                 continue
@@ -249,7 +330,7 @@ def tempo(ff):
     method = "dr" if model is not None else "simple"
     songs = songs_in(LIB)
     todo = [s for s in songs if done.get(s[0]) != s[2] or (method == "dr" and how.get(s[0]) != "dr")]
-    print(f"\n== 2. Tempo: {len(songs) - len(todo)} songs already done, {len(todo)} to do", flush=True)
+    stage(2, 3, "Tempo", len(songs) - len(todo), len(todo))
     if not todo:
         return
     out = opened(out_path, "# Dino's Radio: tempo. path<TAB>beats per minute (blank = none found)<TAB>size<TAB>method")
@@ -267,7 +348,7 @@ def tempo(ff):
     with concurrent.futures.ThreadPoolExecutor(3) as pool:
         for (rel, full, size), got, err in ahead(pool, load, todo, 4):
             if err is not None:
-                print(f"  skipped {rel}: {err}")
+                say(f"  skipped {rel}: {err}")
                 continue
             bpm = got
             if model is not None:
@@ -276,7 +357,7 @@ def tempo(ff):
                     try:
                         bpm = round(float(model.predict_from_audio(got, TEMPO_SR)), 1)
                     except Exception as e:
-                        print(f"  skipped {rel}: {e}")
+                        say(f"  skipped {rel}: {e}")
                         continue
             out.write(f"{rel}\t{'' if not bpm else bpm}\t{size}\t{method}\n")
             out.flush()
@@ -325,7 +406,7 @@ def vocals(ff):
         os.rename(old, out_path)
     done = done_in(out_path, 2)
     todo = [s for s in songs_in(LIB) if done.get(s[0]) != s[2]]
-    print(f"\n== 3. When the singing starts: {len(done)} songs already done, {len(todo)} to do", flush=True)
+    stage(3, 3, "When the singing starts", len(done), len(todo))
     if not todo:
         return
     import torch
@@ -335,7 +416,7 @@ def vocals(ff):
     model.eval()
     voc = model.sources.index("vocals")
     device = "mps" if torch.backends.mps.is_available() else "cpu"
-    print(f"  separating on the {'Apple GPU' if device == 'mps' else 'CPU'}", flush=True)
+    say(f"   separating on the {'Apple GPU' if device == 'mps' else 'CPU'}", flush=True)
     out = opened(out_path, "# Dino's Radio: when the singing starts. path<TAB>seconds (blank = instrumental)<TAB>size")
     started, count = time.time(), 0
     for rel, full, size in todo:
@@ -352,7 +433,7 @@ def vocals(ff):
                     except Exception as e:
                         if device == "cpu":
                             raise
-                        print(f"  (the Apple GPU didn't work: {e} - using the CPU)")
+                        say(f"  (the Apple GPU didn't work: {e} - using the CPU)")
                         device = "cpu"
                         stems = apply_model(model, x[None], device=device, split=True, overlap=0.1, progress=False)
                 v = stems[0, voc].cpu().numpy() * float(ref.std()) + float(ref.mean())   # back to real level
@@ -361,7 +442,7 @@ def vocals(ff):
         except KeyboardInterrupt:
             raise
         except Exception as e:
-            print(f"  skipped {rel}: {e}")
+            say(f"  skipped {rel}: {e}")
             continue
         out.write(f"{rel}\t{result}\t{size}\n")
         out.flush()
@@ -572,7 +653,8 @@ def write_tags():
     files = {k: os.path.join(LIB, f"dinoradio-{k}.tsv") for k in ("levels", "tempo", "vocals")}
     lines = {k: last_lines(p) for k, p in files.items()}
     fixes = radio_fixes()
-    print("Looking through the music folder...", flush=True)
+    stage(1, 3, "Reading the measurements")
+    title("Writing tags: looking through the music folder")
     candidates = []
     for rel, full, size in songs_in(LIB):
         lv, tp = lines["levels"].get(rel), lines["tempo"].get(rel)
@@ -583,15 +665,19 @@ def write_tags():
             gain, peak = round(REF_LUFS - float(lv[1]), 2), float(lv[8])
         if bpm or gain is not None:
             candidates.append((rel, full, size, bpm, gain, peak))
-    print(f"Checking the tags of {len(candidates)} songs...", flush=True)
+    stage(2, 3, "Checking the tags already in the songs", None, len(candidates))
 
     def check(c):
         try:
             return c, tags_present(c[1]), song_name(c[1])
         except Exception:
             return c, (False, "", ""), ("", "", 0.0)
+    checked, started = [], time.time()
     with concurrent.futures.ThreadPoolExecutor(8) as pool:
-        checked = list(ahead(pool, check, candidates, 16))
+        for got in ahead(pool, check, candidates, 16):
+            checked.append(got)
+            progress(len(checked), len(candidates), started, got[0][0], "checked")
+    say()
 
     # copies of the same song should agree on the tempo (see tempo_check)
     radio = fixes
@@ -687,13 +773,14 @@ def write_tags():
               "<TAB>BPM before<TAB>ReplayGain before\n")
     outs = {k: opened(p, "") if os.path.exists(p) else None for k, p in files.items()}
     size_col = {"levels": 6, "tempo": 2, "vocals": 2}
+    stage(3, 3, "Writing the tags", None, len(todo))
     started, count = time.time(), 0
     try:
         for rel, full, size, bpm, gain, peak, old_bpm, old_gain in todo:
             try:
                 add_tags(full, bpm, gain, peak)
             except Exception as e:
-                print(f"  skipped {rel}: {e}")
+                say(f"  skipped {rel}: {e}")
                 continue
             rec.write(f"{rel}\t{int(round(bpm)) if bpm else ''}\t{'' if gain is None else f'{gain:+.2f} dB'}\t"
                       f"{'' if gain is None else f'{peak:.6f}'}\t{old_bpm if bpm else ''}\t{old_gain if gain is not None else ''}\n")
@@ -716,7 +803,8 @@ def write_tags():
         for out in outs.values():
             if out is not None:
                 out.close()
-    print(f"\nTags written to {count} songs. The list is in {record}")
+    say(f"\nTags written to {count:,} songs. The list is in {record}")
+    title("Writing tags: finished")
 
 
 try:
@@ -725,11 +813,14 @@ try:
     if MODE == "--write-tags":
         write_tags()
     else:
-        print("Looking through the music folder (a few minutes for a big library on the network)...", flush=True)
+        say("Looking through the music folder (a few minutes for a big library on the network)...")
+        began = time.time()
         levels(ff)
         tempo(ff)
         vocals(ff)
-        print("\nFinished.")
+        say(f"\nFinished - all three stages done in {hm(time.time() - began)}.")
+        title("Analysing music: finished")
 except KeyboardInterrupt:
-    print("\nStopped - run it again to carry on where it left off.")
+    say(f"\nStopped during stage {STAGE['n']} ({STAGE['name']}) - run it again to carry on where it left off.")
+    title("Analysing music: stopped")
 PY
